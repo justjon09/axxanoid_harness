@@ -1,0 +1,28 @@
+{
+  "agent_id": "lagbot",
+  "display_name": "LagBot",
+  "brand": "Lagging Logic (lagginglogic.com)",
+  "tier": 2,
+  "enabled": true,
+  "assigned_model": "dolphin3.0-24b",
+  "workspace_path": "/workspaces/agents/lagbot/",
+  "allowed_tools": [
+    "read_file",
+    "write_file",
+    "patch_file",
+    "list_files",
+    "web_fetch",
+    "rag_search",
+    "rag_ingest",
+    "chat_search",
+    "workboard_read",
+    "workboard_create",
+    "workboard_mutate"
+  ],
+  "allowed_skills": [
+    "ll_seo_audit",
+    "ll_social_creator",
+    "ll_cold_outreach",
+    "memory_retrieval"
+  ]
+}

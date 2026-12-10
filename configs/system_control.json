@@ -6,6 +6,8 @@
     "patch_file": true,
     "list_files": true,
     "run_terminal": true,
+    "web_fetch": true,
+    "axxanoid_remote": true,
     "workboard_read": true,
     "workboard_create": true,
     "workboard_mutate": true,
@@ -22,17 +24,51 @@
     "sub_task_decomposition": true,
     "triage_blocked": true,
     "needs_blocking": true,
+    "spec_architect": true,
+    "studio_task_execution": true,
+    "studio_lead_triage": true,
+    "ll_seo_audit": true,
+    "ll_social_creator": true,
+    "ll_cold_outreach": true,
+    "as_seo_brief": true,
+    "as_redirect_auditor": true,
+    "as_fb_community_hooks": true,
     "bounty_hunter": false,
     "docker_ci_runner": true,
     "web_scraping": true,
-    "content_generation": false
+    "content_generation": true
   },
   "crons": {
+    "axxanoid_studio_tasks": {
+      "enabled": false,
+      "mode": "workboard_stage",
+      "script": "scripts/crons/axxanoid_studio/tasks_agent.py",
+      "interval_ms": 120000,
+      "description": "Phase 6 Local 'tasks' Agent: Polls GET /api/remote/task-leads (+ optional IMAP AgentTaskNotification), executes on M4 Pro + RAG, posts notes, updates status, and stages/sends tracked emails.",
+      "debug": true
+    },
+    "axxanoid_studio_admin": {
+      "enabled": false,
+      "mode": "workboard_stage",
+      "script": "scripts/crons/axxanoid_studio/admin_assistant.py",
+      "interval_ms": 300000,
+      "description": "Phase 6 Local Admin Engineering Assistant: Polls GET /api/remote/leads (all Contact.jsx leads), summarizes scope/fit, drafts replies, logs notes, and stages CEO QA cards.",
+      "debug": true
+    },
+    "ll_b2b_coffee": {
+      "enabled": false,
+      "mode": "workboard_stage",
+      "script": "scripts/crons/ll/b2b_coffee/master_cron.py",
+      "interval_ms": 21600000,
+      "description": "Lagging Logic B2B Specialty Coffee Outreach pipeline (Packet Loss Roast / Runtime Error).",
+      "debug": false
+    },
     "as_directory_pipeline": {
       "enabled": false,
+      "mode": "raw",
       "script": "scripts/crons/as/directory_pipeline/master_cron.py",
       "interval_ms": 21600000,
-      "description": "Runs the full 6-step directory scraping and outreach pipeline every 6 hours.",
+      "description": "Average Stoner 6-step directory scraping and outreach pipeline every 6 hours.",
       "debug": false
     }
   }

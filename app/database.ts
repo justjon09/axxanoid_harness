@@ -45,9 +45,20 @@ export function initChatSchema() {
         CREATE TABLE IF NOT EXISTS chat_history (
             id INTEGER PRIMARY KEY AUTOINCREMENT,
             role TEXT NOT NULL,
+            sender TEXT NOT NULL DEFAULT 'SYSTEM',
             content TEXT NOT NULL,
             timestamp DATETIME DEFAULT CURRENT_TIMESTAMP
         );
     `);
+
+    // Safe migration for pre-existing memory.db files lacking the sender column
+    const cols = db.prepare(`PRAGMA table_info(chat_history)`).all() as Array<{ name: string }>;
+    if (!cols.some(c => c.name === 'sender')) {
+        db.exec(`ALTER TABLE chat_history ADD COLUMN sender TEXT NOT NULL DEFAULT 'SYSTEM';`);
+        db.exec(`UPDATE chat_history SET sender = 'CEO' WHERE role = 'user';`);
+        db.exec(`UPDATE chat_history SET sender = 'AXXBOT' WHERE role = 'assistant';`);
+        console.log(">>> [DATABASE] Migrated chat_history with sender badge column.");
+    }
+
     console.log(">>> [DATABASE] Command Center Chat schema initialized.");
 }

@@ -3,10 +3,11 @@ import path from 'path';
 import crypto from 'crypto';
 import { fileURLToPath } from 'url';
 import { db } from './database.ts';
-import { broadcastUpdate } from '../channels/web/ws-server.ts'
+import { isChatTurnActive } from './engine-lock.ts';
+import { broadcastUpdate } from '../channels/web/ws-server.ts';
 import { sendLlamaCompletion, ChatMessage } from '../engine/llama-client.ts';
-import { formatPromptForModel, parseAgentAction, HarnessToolDefinition } from '../engine/translator.ts';
-import { ToolRegistry, executeTool, ToolResult } from '../tools/index.ts';
+import { formatPromptForModel, HarnessToolDefinition } from '../engine/translator.ts';
+import { ToolRegistry, executeTool } from '../tools/index.ts';
 import { SkillRegistry } from '../skills/index.ts';
 
 const __filename = fileURLToPath(import.meta.url);
@@ -39,13 +40,14 @@ function isAllowed(name: string, allowedList: string[]): boolean {
 function getTier1AgentId(): string {
     const agentsDir = path.resolve(__dirname, '../agents');
     if (!fs.existsSync(agentsDir)) return 'unknown';
-    
+
     const folders = fs.readdirSync(agentsDir);
     for (const folder of folders) {
+        if (folder.startsWith('_')) continue;
         const configPath = path.join(agentsDir, folder, 'config.json');
         if (fs.existsSync(configPath)) {
             const config = JSON.parse(fs.readFileSync(configPath, 'utf-8'));
-            if (config.tier === 1) {
+            if (config.enabled !== false && config.tier === 1) {
                 return config.agent_id;
             }
         }
@@ -58,45 +60,39 @@ function getTier1AgentId(): string {
  * automatically promoting them to 'ready' (The Domino Effect).
  */
 export async function resolveDependencies() {
-    // Find all 'blocked' cards
     const blockedCards = db.prepare(`SELECT * FROM workboard_cards WHERE status = 'blocked'`).all() as WorkboardCard[];
     for (const card of blockedCards) {
-        // Protect cards that were manually blocked by workers needing triage
         if (card.result_payload && (card.result_payload.includes('missing_need') || card.result_payload.includes('missing_input'))) {
-            continue; 
+            continue;
         }
-        
-        // Check if there are any incomplete dependencies for this card
+
         const unresolvedDep = db.prepare(`
-            SELECT cd.depends_on_id 
+            SELECT cd.depends_on_id
             FROM card_dependencies cd
             JOIN workboard_cards wc ON cd.depends_on_id = wc.id
             WHERE cd.card_id = ? AND wc.status != 'done'
             LIMIT 1
         `).get(card.id);
 
-        // If no incomplete dependencies remain, unblock the card
         if (!unresolvedDep) {
-            // THE BATON PASS: Fetch the result payload from the parent task
             const parentResults = db.prepare(`
-                SELECT wc.result_payload 
+                SELECT wc.result_payload
                 FROM card_dependencies cd
                 JOIN workboard_cards wc ON cd.depends_on_id = wc.id
                 WHERE cd.card_id = ?
             `).all(card.id) as any[];
 
-            // Safely structure multiple parent payloads
-            const inheritedPayload = JSON.stringify(parentResults.map(p => { 
-                try { return JSON.parse(p.result_payload); } catch { return p.result_payload; } 
+            const inheritedPayload = JSON.stringify(parentResults.map(p => {
+                try { return JSON.parse(p.result_payload); } catch { return p.result_payload; }
             }));
 
             db.prepare(`
-                UPDATE workboard_cards 
-                SET status = 'ready', inherited_parent_result = ?, updated_at = CURRENT_TIMESTAMP 
+                UPDATE workboard_cards
+                SET status = 'ready', inherited_parent_result = ?, updated_at = CURRENT_TIMESTAMP
                 WHERE id = ?
             `).run(inheritedPayload || null, card.id);
 
-            broadcastUpdate('board_refresh', {});            
+            broadcastUpdate('board_refresh', {});
             console.log(`>>> [ORCHESTRATOR] Unblocked card "${card.title}" (${card.id}) -> Promoted to READY`);
         }
     }
@@ -108,18 +104,17 @@ export async function autoTriageBlockedCards() {
     if (tier1Agent === 'unknown') return;
 
     const blockedCards = db.prepare(`SELECT * FROM workboard_cards WHERE status = 'blocked' AND result_payload LIKE '%missing_need%'`).all() as WorkboardCard[];
-    
+
     for (const card of blockedCards) {
-        // Skip if a triage task is currently ready or in_progress
         const existing = db.prepare(`
-            SELECT id FROM workboard_cards 
+            SELECT id FROM workboard_cards
             WHERE assignee = ? AND title = ? AND status IN ('ready', 'in_progress')
         `).get(tier1Agent, `Triage Blocked Card: ${card.id}`);
-        
+
         if (!existing) {
             const triageId = `task-${crypto.randomUUID().slice(0, 8)}`;
             db.prepare(`
-                INSERT INTO workboard_cards (id, title, description, assignee, status) 
+                INSERT INTO workboard_cards (id, title, description, assignee, status)
                 VALUES (?, ?, ?, ?, 'ready')
             `).run(
                 triageId,
@@ -139,8 +134,8 @@ export async function autoTriageBlockedCards() {
  */
 export function getReadyTasks(): WorkboardCard[] {
     return db.prepare(`
-        SELECT * FROM workboard_cards 
-        WHERE status = 'ready' 
+        SELECT * FROM workboard_cards
+        WHERE status = 'ready'
         AND LOWER(assignee) NOT IN ('ceo', 'human')
         AND updated_at <= datetime('now', '-15 seconds')
         ORDER BY created_at ASC
@@ -148,19 +143,17 @@ export function getReadyTasks(): WorkboardCard[] {
 }
 
 /**
- * Moves task to 'in_prgress', envokes model, ingest result and update tak accordingly. 
+ * Moves task to 'in_progress', invokes model, ingests result and updates task accordingly.
  */
 export async function processTask(task: WorkboardCard) {
-    // Mark task in_progress
     db.prepare(`
-        UPDATE workboard_cards 
-        SET status = 'in_progress', updated_at = CURRENT_TIMESTAMP 
+        UPDATE workboard_cards
+        SET status = 'in_progress', updated_at = CURRENT_TIMESTAMP
         WHERE id = ?
     `).run(task.id);
     broadcastUpdate('board_refresh', {});
     console.log(`>>> [ORCHESTRATOR] Processing Task [${task.id}] with Assignee [${task.assignee.toUpperCase()}]`);
 
-    // JIT ROUTING & PERMISSION SCOPING
     const agentDir = path.resolve(__dirname, `../agents/${task.assignee.toLowerCase()}`);
     const configPath = path.join(agentDir, 'config.json');
     const soulPath = path.join(agentDir, 'SOUL.md');
@@ -169,22 +162,17 @@ export async function processTask(task: WorkboardCard) {
     let allowedSkillsList: string[] = [];
     let agentSoul = '';
 
-    // Default fallback configurations
     let isWorker = true;
-    let modelAlias = 'qwen2.5-coder-7b';
+    let modelAlias = 'qwen2.5-coder-14b-instruct';
     let promptFormat: 'llama3_groq' | 'qwen_coder' | 'dolphin' = 'qwen_coder';
 
-    // Dynamically resolve everything from config.json
     if (fs.existsSync(configPath)) {
         const config = JSON.parse(fs.readFileSync(configPath, 'utf-8'));
         allowedToolsList = config.allowed_tools || [];
         allowedSkillsList = config.allowed_skills || [];
-        // Select model based on agent tier  
         isWorker = config.tier !== 1;
         if (config.assigned_model) {
-            // Map assignee to exact model alias registered in models.ini
             modelAlias = config.assigned_model;
-            // Map assignee to internal translator prompt formatter
             const lowerModel = modelAlias.toLowerCase();
             if (lowerModel.includes('dolphin')) {
                 promptFormat = 'dolphin';
@@ -200,7 +188,6 @@ export async function processTask(task: WorkboardCard) {
         agentSoul = fs.readFileSync(soulPath, 'utf-8');
     }
 
-    // Filter ToolRegistry down to only what this agent is allowed to use
     const activeTools: HarnessToolDefinition[] = [];
     for (const [toolName, toolData] of ToolRegistry.entries()) {
         if (isAllowed(toolName, allowedToolsList)) {
@@ -208,34 +195,32 @@ export async function processTask(task: WorkboardCard) {
         }
     }
 
-    // Skill Summary Compiler with Explicit Read Instructions
     let skillContext = '';
     if (allowedSkillsList.length > 0) {
         skillContext += `# Available Procedure Instructions\n`;
         skillContext += `The following are predefined Procedure Instructions. Procedure Instructions are NOT executable. To follow a Procedure Instruction, you MUST use the 'read_file' tool on the specified Instruction File Path to load the full instructions into context before taking action.\n\n`;
-        
+
         for (const [skillId, skillData] of SkillRegistry.entries()) {
             if (isAllowed(skillId, allowedSkillsList)) {
                 const descMatch = skillData.content.match(/## Description\s*([\s\S]*?)(?=\n##|$)/);
                 const description = descMatch ? descMatch[1].trim() : "Procedure Instruction";
                 const absPath = path.resolve(__dirname, '../skills', skillData.sourceDir, `${skillId}.md`);
-                skillContext += `- Procedure Instruction: ${skillId}\n  Description: ${description}\n  Instruction File Path: ${absPath}\n\n`;    
+                skillContext += `- Procedure Instruction: ${skillId}\n  Description: ${description}\n  Instruction File Path: ${absPath}\n\n`;
             }
         }
     }
-    
-    // Formalize the assignment as a strict JSON object pulled directly from the DB
+
     let parsedInheritance: any = "";
     if (task.inherited_parent_result) {
         parsedInheritance = task.inherited_parent_result;
-        // Protect the context window
         if (parsedInheritance.length > 400) {
             parsedInheritance = "[PAYLOAD TOO LARGE. USE 'workboard_read' TOOL ON PARENT CARD TO VIEW DATA.]";
         }
-        try { 
+        try {
             parsedInheritance = JSON.parse(parsedInheritance);
-        } 
-        catch { parsedInheritance = parsedInheritance; }
+        } catch {
+            parsedInheritance = parsedInheritance;
+        }
     }
 
     const taskAssignment = {
@@ -256,15 +241,14 @@ export async function processTask(task: WorkboardCard) {
         }
     ];
 
-    const hardCap = 15; // Absolute safety ceiling
+    const hardCap = 15;
     const maxDuplicates = 3;
-    let totalSteps = 0;    
-    let consecutiveDuplicates = 0;    
+    let totalSteps = 0;
+    let consecutiveDuplicates = 0;
     let lastActionSignature = '';
     let taskCompleted = false;
     let lastResultPayload: any = null;
 
-    // The structural envelope for Workers
     const grammarSchema = {
         type: "object",
         properties: {
@@ -282,11 +266,9 @@ export async function processTask(task: WorkboardCard) {
         broadcastUpdate('telemetry_log', `[ORCHESTRATOR] Task [${task.id}] Execution Step ${totalSteps}/${hardCap}`);
 
         try {
-            // Format message include ONLY the activeTools to the LLM
             const formattedMessages = formatPromptForModel(conversationHistory, activeTools, promptFormat);
-            
-            // Dispatch to Local Engine with JSON lock
-            const completion = await sendLlamaCompletion(formattedMessages, { 
+
+            const completion = await sendLlamaCompletion(formattedMessages, {
                 model: modelAlias,
                 temperature: promptFormat === 'dolphin' ? 0.6 : 0.2,
                 response_format: {
@@ -295,15 +277,13 @@ export async function processTask(task: WorkboardCard) {
                 }
             });
 
-            // Intercept & Parse Action - Bypass translator.ts entirely
             let action;
             try {
                 action = JSON.parse(completion.content || "{}");
-            } catch (e) {
+            } catch {
                 action = { type: 'user_message', payload: { content: completion.content } };
             }
 
-            // --- THOUGHT LOGGING ---
             const controlPath = path.resolve(__dirname, '../configs/system_control.json');
             let sysControl: any = {};
             if (fs.existsSync(controlPath)) {
@@ -314,32 +294,28 @@ export async function processTask(task: WorkboardCard) {
                 broadcastUpdate('telemetry_log', `[${task.assignee.toUpperCase()} THOUGHT]: ${action.internal_thought}`);
             }
 
-            // PROSE REJECTION: Worker agents MUST invoke tools, not chat
             if (isWorker && action.type === 'user_message') {
                 const candidateContent = action.payload?.content || action.raw_response || completion.content;
-                console.warn(`>>> [PROSE REJECTED] Worker [${task.assignee.toUpperCase()}] returned prose instead of a tool call.\n\n Content:\n${candidateContent}`);
+                console.warn(`>>> [PROSE REJECTED] Worker [${task.assignee.toUpperCase()}] returned prose instead of a tool call.`);
 
                 conversationHistory.push({ role: 'assistant', content: completion.content.substring(0, 200) + '\n...[TRUNCATED]' });
                 conversationHistory.push({
                     role: 'user',
-                    content: 'ERROR: Conversational responses are rejected. You must output a JSON tool_call payload (e.g. write_file or run_terminal) to perform physical work on the OS.'
+                    content: 'ERROR: Conversational responses are rejected on Workboard cards. Use a tool_call (e.g. write_file, web_fetch, or workboard_mutate with status "done" and your summary in result_payload).'
                 });
 
-                // Standardized Wrapper
-                lastResultPayload = { 
+                lastResultPayload = {
                     timestamp: new Date().toISOString(),
                     agent: task.assignee,
-                    error: 'Rejected: Worker returned conversational text.', 
-                    response: candidateContent 
+                    error: 'Rejected: Worker returned conversational text.',
+                    response: candidateContent
                 };
 
-                // Track duplicate prose rejections so they don't loop forever
                 const currentSignature = `user_message:${candidateContent}`;
                 if (currentSignature === lastActionSignature) {
                     consecutiveDuplicates++;
                     if (consecutiveDuplicates >= maxDuplicates) {
                         console.warn(`>>> [LOOP DETECTED] Worker stuck in prose loop. Terminating task.`);
-                        // taskCompleted = true; 
                         break;
                     }
                 } else {
@@ -347,51 +323,42 @@ export async function processTask(task: WorkboardCard) {
                     lastActionSignature = currentSignature;
                 }
                 continue;
-            } else 
-            // Tier 1 agent finished delegating/triaging and output a summary message
-            if (!isWorker && action.type === 'user_message') {
+            } else if (!isWorker && action.type === 'user_message') {
                 taskCompleted = true;
-                lastResultPayload = { 
+                lastResultPayload = {
                     timestamp: new Date().toISOString(),
                     agent: task.assignee,
-                    action 
+                    action
                 };
-            } else
-            // OS TOOL EXECUTION GATE
-            if (action.type === 'tool_call' && action.target) {
+            } else if (action.type === 'tool_call' && action.target) {
                 const currentSignature = `${action.target}:${JSON.stringify(action.payload)}`;
 
-                // LOOP DETECTOR: Check if the worker is repeating itself
                 if (currentSignature === lastActionSignature) {
                     consecutiveDuplicates++;
                     console.warn(`>>> [LOOP DETECTED] Duplicate tool call attempt ${consecutiveDuplicates}/${maxDuplicates}: ${action.target}`);
-                    console.warn(`    Payload: ${JSON.stringify(action.payload)}`);
-                    
+
                     if (consecutiveDuplicates >= maxDuplicates) {
                         broadcastUpdate('telemetry_log', `[SYSTEM BLOCK] Worker stuck in identical tool loop (${action.target}). Terminating task.`);
                         lastResultPayload = {
                             timestamp: new Date().toISOString(),
                             agent: task.assignee,
-                            error: `Execution halted: Stuck in an identical loop calling '${action.target}'. Payload: ${JSON.stringify(action.payload)}`
+                            error: `Execution halted: Stuck in an identical loop calling '${action.target}'.`
                         };
-                        // taskCompleted = true;
                         break;
                     }
                 } else {
-                    // PROGRESS MADE: Reset duplicate counter on unique actions
                     consecutiveDuplicates = 0;
                     lastActionSignature = currentSignature;
                 }
 
-                 // Double check permissions at the execution gate
                 if (!isAllowed(action.target, allowedToolsList)) {
                     if (SkillRegistry.has(action.target) && isAllowed(action.target, allowedSkillsList)) {
-                        console.warn(`>>> [INFO BLOCK] ${task.assignee.toUpperCase()} is attempting to call a Procedure Instruction as a tool: ${action.target}`);
+                        console.warn(`>>> [INFO BLOCK] ${task.assignee.toUpperCase()} attempted to call Procedure Instruction as tool: ${action.target}`);
                         conversationHistory.push({ role: 'assistant', content: completion.content });
                         conversationHistory.push({ role: 'user', content: `[SYSTEM TOOL RESULT] '${action.target}' is a Procedure Instruction.\n\n${SkillRegistry.get(action.target)?.content}` });
                         continue;
                     } else {
-                        console.warn(`>>> [SECURITY BLOCK] ${task.assignee.toUpperCase()} attempted to use unauthorized tool: ${action.target}`);
+                        console.warn(`>>> [SECURITY BLOCK] ${task.assignee.toUpperCase()} attempted unauthorized tool: ${action.target}`);
                         conversationHistory.push({ role: 'assistant', content: completion.content });
                         conversationHistory.push({ role: 'user', content: `ERROR: You do not have permission to use the tool '${action.target}'. Review your constraints.` });
                         continue;
@@ -401,43 +368,38 @@ export async function processTask(task: WorkboardCard) {
                 console.log(`>>> [EXECUTION] Intercepted Tool [${action.target}]. Executing on OS...`);
                 const executionResult = await executeTool(action.target, action.payload);
 
-                // Standardized Execution Wrapper
-                lastResultPayload = { 
+                lastResultPayload = {
                     timestamp: new Date().toISOString(),
                     agent: task.assignee,
-                    action, 
-                    execution: executionResult 
+                    action,
+                    execution: executionResult
                 };
 
                 if (executionResult.success) {
                     console.log(`>>> [EXECUTION VERIFIED SUCCESS]: ${executionResult.output}`);
                     broadcastUpdate('telemetry_log', `[EXECUTION VERIFIED SUCCESS] for task ${task.id}`);
-                    
-                    // FEEDBACK LOOP: Pass the result back to the LLM so it doesn't repeat the action
+
                     if (conversationHistory.length > 4) {
-                        conversationHistory.splice(2, conversationHistory.length - 4); 
-                    }                    
+                        conversationHistory.splice(2, conversationHistory.length - 4);
+                    }
                     conversationHistory.push({ role: 'assistant', content: completion.content.substring(0, 200) + '\n...[TRUNCATED RESULT]' });
                     conversationHistory.push({
                         role: 'user',
                         content: `TOOL EXECUTION SUCCESS (${action.target}):\n${executionResult.output}\nEvaluate this result and proceed to the next step, or use 'workboard_mutate' if the task is finished.`
                     });
 
-                    // ONLY kill the execution loop if the agent explicitly mutated its own card to an end state
                     if (
-                        action.target === 'workboard_mutate' && 
-                        action.payload && 
+                        action.target === 'workboard_mutate' &&
+                        action.payload &&
                         ['done', 'blocked', 'failed'].includes(action.payload.status?.toLowerCase())
                     ) {
                         taskCompleted = true;
                     }
                 } else {
                     console.warn(`>>> [EXECUTION FAILED]: ${executionResult.error}`);
-                    
-                    // SELF-HEALING FEEDBACK: Push error back to LLM context
-                    // Keep System (0) and Task Definition (1), drop intermediate failed attempts.
+
                     if (conversationHistory.length > 4) {
-                        conversationHistory.splice(2, conversationHistory.length - 4); 
+                        conversationHistory.splice(2, conversationHistory.length - 4);
                     }
                     conversationHistory.push({ role: 'assistant', content: completion.content });
                     conversationHistory.push({
@@ -445,15 +407,13 @@ export async function processTask(task: WorkboardCard) {
                         content: `TOOL EXECUTION ERROR (${action.target}): ${executionResult.error}\nFix the issue in your parameters/code and re-issue the tool_call.`
                     });
                 }
-            } else 
-            // Malformed action (e.g., tool_call missing a target) — do NOT mark taskCompleted
-            {
+            } else {
                 console.warn(`>>> [MALFORMED ACTION] ${task.assignee.toUpperCase()} output an incomplete action payload.`);
-                lastResultPayload = { 
+                lastResultPayload = {
                     timestamp: new Date().toISOString(),
                     agent: task.assignee,
                     error: 'Malformed action: missing target or invalid type.',
-                    action 
+                    action
                 };
                 conversationHistory.push({ role: 'assistant', content: completion.content });
                 conversationHistory.push({
@@ -463,48 +423,44 @@ export async function processTask(task: WorkboardCard) {
             }
         } catch (error: any) {
             console.error(`>>> [INFERENCE ERROR] Step ${totalSteps} failed: ${error.message}`);
-            lastResultPayload = { 
+            lastResultPayload = {
                 timestamp: new Date().toISOString(),
                 agent: task.assignee,
-                error: error.message 
+                error: error.message
             };
         }
     }
 
-    // STATE PRESERVATION: Check if the card was manually mutated by an agent tool during this execution
     const currentCardState = db.prepare(`SELECT status FROM workboard_cards WHERE id = ?`).get(task.id) as any;
 
-    // If the agent mutated its own status (e.g. to 'blocked'), respect it. Otherwise, fallback to done/failed.
-    const finalStatus = (currentCardState && currentCardState.status !== 'in_progress') 
-        ? currentCardState.status 
+    const finalStatus = (currentCardState && currentCardState.status !== 'in_progress')
+        ? currentCardState.status
         : (taskCompleted ? 'done' : 'failed');
 
-    // Update task
-    db.prepare(
-        `
-        UPDATE workboard_cards 
-        SET status = ?, result_payload = ?, updated_at = CURRENT_TIMESTAMP 
+    db.prepare(`
+        UPDATE workboard_cards
+        SET status = ?, result_payload = ?, updated_at = CURRENT_TIMESTAMP
         WHERE id = ?
-        `
-    ).run(finalStatus, JSON.stringify(lastResultPayload, null, 2), task.id);
+    `).run(finalStatus, JSON.stringify(lastResultPayload, null, 2), task.id);
 
     broadcastUpdate('board_refresh', {});
     console.log(`>>> [ORCHESTRATOR] Task [${task.id}] Finalized -> STATUS: ${finalStatus.toUpperCase()}`);
 
-    // --- LOOP CLOSURE: Broadcast completion to Chat Feed ---
-    if (isWorker && (finalStatus === 'done' || finalStatus === 'failed')) {
-        const sysMessage = `[SYSTEM WORKBOARD UPDATE] Task '${task.title}' assigned to ${task.assignee.toUpperCase()} has reached status: ${finalStatus.toUpperCase()}.\nResult: ${JSON.stringify(lastResultPayload)}`;
-
+    // --- LOOP CLOSURE: Non-blocking sender-badged broadcast to unified Chat Feed ---
+    if (finalStatus === 'done' || finalStatus === 'failed') {
+        const senderBadge = task.assignee.toUpperCase();
         const cleanSummary = lastResultPayload?.action?.payload?.result_payload
             ? (typeof lastResultPayload.action.payload.result_payload === 'object'
                 ? JSON.stringify(lastResultPayload.action.payload.result_payload, null, 2)
                 : String(lastResultPayload.action.payload.result_payload))
-            : JSON.stringify(lastResultPayload, null, 2);
-        
-        db.prepare(`INSERT INTO chat_history (role, content) VALUES ('system', ?)`).run(sysMessage);
-        broadcastUpdate('chat_msg', { 
-            sender: 'SYSTEM', 
-            message: `Task '${task.title}' (${task.assignee.toUpperCase()}) marked ${finalStatus.toUpperCase()}:\n${cleanSummary}` 
+            : (lastResultPayload?.action?.payload?.content || JSON.stringify(lastResultPayload, null, 2));
+
+        const chatMessage = `Task '${task.title}' marked ${finalStatus.toUpperCase()}:\n${cleanSummary}`;
+
+        db.prepare(`INSERT INTO chat_history (role, sender, content) VALUES ('system', ?, ?)`).run(senderBadge, chatMessage);
+        broadcastUpdate('chat_msg', {
+            sender: senderBadge,
+            message: chatMessage
         });
     }
 }
@@ -513,23 +469,23 @@ export async function processTask(task: WorkboardCard) {
  * Main orchestrator pulse function.
  */
 export async function runOrchestratorPulse() {
-    // CLI Pause Override
-    if (fs.existsSync(path.resolve(__dirname, '../.PAUSED'))) {
-        return; // Silently skip this pulse if paused by the CEO
+    if (fs.existsSync(path.resolve(__dirname, '../.PAUSED')) || isChatTurnActive()) {
+        return;
     }
 
     try {
-        // Auto-unblock child cards whose parent dependencies completed
         await resolveDependencies();
         await autoTriageBlockedCards();
-        // Fetch unblocked tasks ready for execution
         const readyTasks = getReadyTasks();
 
         if (readyTasks.length > 0) {
             console.log(`>>> [ORCHESTRATOR] Found ${readyTasks.length} READY task(s) on Workboard.`);
             for (const task of readyTasks) {
+                if (isChatTurnActive()) {
+                    console.log(`>>> [ORCHESTRATOR] Yielding remaining queue to active chat turn.`);
+                    break;
+                }
                 console.log(`    -> [CARD ${task.id}] Assigned to: ${task.assignee.toUpperCase()} | Title: "${task.title}"`);
-                // Execution dispatch
                 await processTask(task);
             }
         }

@@ -6,6 +6,7 @@ import {
     incorpTool,
     memoryRebuild,
     systemSwitch,
+    workboardPause,
     workboardResume,
     systemAudit
 } from './assets/commands/index.ts';

@@ -4,6 +4,7 @@ const terminalOutput = document.getElementById('terminal-output');
 const chatFeed = document.getElementById('chat-feed');
 const chatForm = document.getElementById('chat-input-area');
 const chatInput = document.getElementById('chat-input');
+const agentSelectorBar = document.getElementById('agent-selector-bar');
 const btnPause = document.getElementById('btn-pause');
 const overlay = document.getElementById('overlay');
 const modalTitle = document.getElementById('modal-title');
@@ -13,9 +14,51 @@ const settingsOverlay = document.getElementById('settings-overlay');
 const settingsBody = document.getElementById('settings-body');
 
 let isSystemPaused = false;
-let globalCards = []; // Store state for modal viewing
+let globalCards = [];
+let selectedAgent = 'auto';
 
-btnSettings.removeAttribute('disabled');
+// --- Agent Selector Management ---
+async function fetchAgents() {
+    try {
+        const res = await fetch('/api/agents');
+        const json = await res.json();
+        if (json.success && Array.isArray(json.data)) {
+            agentSelectorBar.innerHTML = '';
+
+            const autoBtn = document.createElement('button');
+            autoBtn.type = 'button';
+            autoBtn.className = `agent-pill ${selectedAgent === 'auto' ? 'active' : ''}`;
+            autoBtn.dataset.agent = 'auto';
+            autoBtn.textContent = 'Auto';
+            autoBtn.onclick = () => selectAgent('auto');
+            agentSelectorBar.appendChild(autoBtn);
+
+            json.data.forEach(agent => {
+                const btn = document.createElement('button');
+                btn.type = 'button';
+                btn.className = `agent-pill ${selectedAgent === agent.agent_id ? 'active' : ''}`;
+                btn.dataset.agent = agent.agent_id;
+                btn.title = `${agent.brand} (${agent.assigned_model})`;
+                btn.textContent = `@${agent.display_name}`;
+                btn.onclick = () => selectAgent(agent.agent_id);
+                agentSelectorBar.appendChild(btn);
+            });
+        }
+    } catch (err) {
+        appendTerminal(`Failed to load active brand agents: ${err.message}`, 'error');
+    }
+}
+
+function selectAgent(agentId) {
+    selectedAgent = agentId;
+    document.querySelectorAll('.agent-pill').forEach(pill => {
+        pill.classList.toggle('active', pill.dataset.agent === agentId);
+    });
+    chatInput.placeholder = agentId === 'auto'
+        ? 'Enter directive (or @lagbot / @averagebot)...'
+        : `Message @${agentId} directly...`;
+    chatInput.focus();
+}
 
 // --- WebSocket Management ---
 const connectWebSocket = () => {
@@ -50,14 +93,12 @@ function handleWsEvent({ type, payload }) {
         isSystemPaused = payload.paused;
         updatePauseButton();
         if (payload.message) appendTerminal(payload.message, 'system');
-    } 
-    else if (type === 'board_refresh') {
-        fetchCards(); // Re-sync entire board on any mutation
-    } 
-    else if (type === 'chat_msg') {
-        appendChat(payload.message, payload.sender.toLowerCase() === 'ceo' ? 'ceo' : 'system');
-    }
-    else if (type === 'telemetry_log') {
+    } else if (type === 'board_refresh') {
+        fetchCards();
+    } else if (type === 'chat_msg') {
+        const sender = (payload.sender || 'SYSTEM').toUpperCase();
+        appendChat(payload.message, sender);
+    } else if (type === 'telemetry_log') {
         const isError = typeof payload === 'string' && payload.toLowerCase().includes('error');
         appendTerminal(payload, isError ? 'error' : 'standard');
     }
@@ -70,16 +111,37 @@ function appendTerminal(text, type = 'standard') {
     const timestamp = new Date().toLocaleTimeString();
     line.textContent = `[${timestamp}] ${text}`;
     terminalOutput.appendChild(line);
-    // Auto-scroll
     if (terminalOutput.scrollHeight - terminalOutput.scrollTop < 1000) {
         terminalOutput.scrollTop = terminalOutput.scrollHeight;
     }
 }
 
-function appendChat(text, type) {
+function getBadgeClass(sender) {
+    const s = sender.toUpperCase();
+    if (s === 'CEO') return 'badge-ceo';
+    if (s === 'AXXBOT') return 'badge-axxbot';
+    if (s === 'LAGBOT') return 'badge-lagbot';
+    if (s === 'AVERAGEBOT') return 'badge-averagebot';
+    if (s.startsWith('STUDIO_')) return 'badge-studio';
+    return 'badge-system';
+}
+
+function appendChat(text, sender = 'SYSTEM') {
+    const upperSender = (sender || 'SYSTEM').toUpperCase();
+    const isCeo = upperSender === 'CEO';
     const msg = document.createElement('div');
-    msg.className = `chat-msg ${type}`;
-    msg.textContent = text;
+    msg.className = `chat-msg ${isCeo ? 'ceo' : 'system'}`;
+
+    const badge = document.createElement('span');
+    badge.className = `sender-badge ${getBadgeClass(upperSender)}`;
+    badge.textContent = upperSender;
+
+    const body = document.createElement('div');
+    body.className = 'chat-body';
+    body.textContent = text;
+
+    msg.appendChild(badge);
+    msg.appendChild(body);
     chatFeed.appendChild(msg);
     chatFeed.scrollTop = chatFeed.scrollHeight;
 }
@@ -109,13 +171,12 @@ async function fetchCards() {
 }
 
 function renderBoard(cards) {
-    // Clear existing DOM
     const statuses = ['blocked', 'ready', 'in_progress', 'failed', 'done'];
     const columns = {};
-    
+
     statuses.forEach(s => {
         const el = document.querySelector(`#col-${s}`);
-        if(el) {
+        if (el) {
             columns[s] = el.querySelector('.cards-container');
             columns[s].innerHTML = '';
             el.querySelector('.count').textContent = '0';
@@ -126,16 +187,15 @@ function renderBoard(cards) {
         const col = columns[card.status];
         if (!col) return;
 
-        // Update counts
         const headerCount = document.querySelector(`#col-${card.status} .count`);
         headerCount.textContent = parseInt(headerCount.textContent) + 1;
 
         const cardEl = document.createElement('div');
         cardEl.className = `card ${card.status}`;
         cardEl.onclick = () => openModal(card.id);
-        
+
         const shortId = card.id.split('-')[1] || card.id;
-        
+
         cardEl.innerHTML = `
             <div class="card-header">
                 <span class="card-id">#${shortId}</span>
@@ -153,7 +213,7 @@ function openModal(cardId) {
     if (!card) return;
 
     modalTitle.textContent = `Task: ${card.title} (${card.id})`;
-    
+
     let detailsHtml = `
         <div style="display:flex; gap: 20px; margin-bottom: 15px; font-size: 12px; color: #888;">
             <div><strong>Assignee:</strong> ${card.assignee.toUpperCase()}</div>
@@ -162,7 +222,7 @@ function openModal(cardId) {
         </div>
         <div style="margin-bottom: 15px;">
             <strong style="font-size: 12px; color: #888; text-transform: uppercase;">Description</strong>
-            <div style="margin-top:5px; line-height: 1.4;">${card.description || 'No description provided.'}</div>
+            <div style="margin-top:5px; line-height: 1.4; white-space: pre-wrap;">${card.description || 'No description provided.'}</div>
         </div>
     `;
 
@@ -195,9 +255,10 @@ async function fetchChatHistory() {
         const res = await fetch('/api/chat');
         const json = await res.json();
         if (json.success && json.data) {
-            chatFeed.innerHTML = ''; // Clear the default waiting message
+            chatFeed.innerHTML = '';
             json.data.forEach(msg => {
-                appendChat(msg.content, msg.role === 'user' ? 'ceo' : 'system');
+                const sender = msg.sender || (msg.role === 'user' ? 'CEO' : 'SYSTEM');
+                appendChat(msg.content, sender);
             });
         }
     } catch (err) {
@@ -218,7 +279,7 @@ chatForm.addEventListener('submit', async (e) => {
         const res = await fetch('/api/chat', {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ message: msg })
+            body: JSON.stringify({ message: msg, target_agent: selectedAgent })
         });
         const json = await res.json();
         if (!json.success) throw new Error(json.error);
@@ -250,7 +311,7 @@ document.addEventListener('keydown', (e) => {
 btnSettings.addEventListener('click', async () => {
     settingsOverlay.style.display = 'flex';
     settingsBody.innerHTML = '<p>Loading system crons...</p>';
-    
+
     try {
         const res = await fetch('/api/crons');
         const json = await res.json();
@@ -259,28 +320,39 @@ btnSettings.addEventListener('click', async () => {
         for (const [id, data] of Object.entries(json.data)) {
             const isChecked = data.enabled ? 'checked' : '';
             const isDebugChecked = data.debug ? 'checked' : '';
+            const mode = data.mode === 'workboard_stage' ? 'workboard_stage' : 'raw';
+            const intervalMins = Math.round((data.interval_ms / 60000) * 10) / 10;
+
             html += `
                 <div class="cron-row">
                     <div class="cron-info">
                         <h4>${id}</h4>
-                        <p>${data.description}</p>
-                        <p style="margin-top:4px; color:var(--accent-orange);">Interval: ${data.interval_ms / 60000} mins</p>
+                        <p>${data.description || ''}</p>
+                        <p style="margin-top:4px; color:var(--accent-orange);">Interval: ${intervalMins} min | Mode: <strong>${mode}</strong></p>
                     </div>
-                    <div style="display:flex; flex-direction:column; gap: 10px; align-items: flex-end;">
-                        <button class="btn" onclick="runCronNow('${id}')">Run Now</button>
-                        <div style="display:flex; align-items:center; gap: 10px;">
-                            <span style="font-size:10px; color:var(--text-muted);">ACTIVE</span>
-                            <label class="switch">
-                                <input type="checkbox" ${isChecked} onchange="toggleCron('${id}', this.checked)">
-                                <span class="slider"></span>
-                            </label>
+                    <div style="display:flex; flex-direction:column; gap: 8px; align-items: flex-end;">
+                        <div style="display:flex; gap: 6px;">
+                            <select class="btn" onchange="changeCronMode('${id}', this.value)">
+                                <option value="workboard_stage" ${mode === 'workboard_stage' ? 'selected' : ''}>workboard_stage (CEO QA)</option>
+                                <option value="raw" ${mode === 'raw' ? 'selected' : ''}>raw (Autopilot)</option>
+                            </select>
+                            <button class="btn" onclick="runCronNow('${id}')">Run Now</button>
                         </div>
-                        <div style="display:flex; align-items:center; gap: 10px;">
-                            <span style="font-size:10px; color:var(--text-muted);">DEBUG</span>
-                            <label class="switch">
-                                <input type="checkbox" ${isDebugChecked} onchange="toggleCronDebug('${id}', this.checked)">
-                                <span class="slider"></span>
-                            </label>
+                        <div style="display:flex; align-items:center; gap: 14px;">
+                            <div style="display:flex; align-items:center; gap: 6px;">
+                                <span style="font-size:10px; color:var(--text-muted);">ACTIVE</span>
+                                <label class="switch">
+                                    <input type="checkbox" ${isChecked} onchange="toggleCron('${id}', this.checked)">
+                                    <span class="slider"></span>
+                                </label>
+                            </div>
+                            <div style="display:flex; align-items:center; gap: 6px;">
+                                <span style="font-size:10px; color:var(--text-muted);">DEBUG</span>
+                                <label class="switch">
+                                    <input type="checkbox" ${isDebugChecked} onchange="toggleCronDebug('${id}', this.checked)">
+                                    <span class="slider"></span>
+                                </label>
+                            </div>
                         </div>
                     </div>
                 </div>
@@ -301,6 +373,18 @@ window.toggleCron = async function(id, enabled) {
         });
     } catch (e) {
         console.error("Failed to toggle cron", e);
+    }
+};
+
+window.changeCronMode = async function(id, mode) {
+    try {
+        await fetch(`/api/crons/${id}/mode`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ mode })
+        });
+    } catch (e) {
+        console.error("Failed to change cron mode", e);
     }
 };
 
@@ -327,14 +411,14 @@ window.toggleCronDebug = async function(id, debug) {
 
 // --- Boot ---
 connectWebSocket();
+fetchAgents();
 fetchCards();
 fetchChatHistory();
 
-// Initial system status pull to set the button correctly
 fetch('/api/system/status')
     .then(r => r.json())
     .then(data => {
-        if(data.success) {
+        if (data.success) {
             isSystemPaused = data.paused;
             updatePauseButton();
         }

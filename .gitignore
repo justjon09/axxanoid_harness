@@ -52,8 +52,9 @@ engine/models/*
 *.db-wal
 *.db-shm
 # Vector / Chroma
-memory/*
-workspaces/*
+memory*
+/memory/*
+/workspaces/*
 
 # Agent Avatars
 agents/avatars/*.png

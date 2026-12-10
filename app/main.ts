@@ -1,3 +1,4 @@
+import 'dotenv/config';
 import cors from 'cors';
 import express from 'express';
 import fs from 'fs';
@@ -5,6 +6,7 @@ import path from 'path';
 import { fileURLToPath } from 'url';
 import { runHeartbeat } from './daemon-control.ts';
 import { initChatSchema, initWorkboardSchema } from './database.ts';
+import { isChatTurnActive } from './engine-lock.ts';
 import { runOrchestratorPulse } from './orchestrator.ts';
 import { restRouter } from '../api/router.ts';
 import { initWebSocketServer } from '../channels/web/ws-server.ts';
@@ -15,7 +17,7 @@ import { syncCrons } from '../channels/cron/manager.ts';
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 
-// Scaffold the new directory structure automatically
+// Scaffold the directory structure automatically
 const sharedDir = path.resolve(__dirname, '../workspaces/shared');
 const agentsDir = path.resolve(__dirname, '../workspaces/agents');
 if (!fs.existsSync(sharedDir)) fs.mkdirSync(sharedDir, { recursive: true });
@@ -29,8 +31,8 @@ const PORT = process.env.PORT || 8000;
 
 // Critical: Allow the local UI to communicate with this backend
 app.use(cors({
-    origin: '*', // We will lock this down to localhost specifically in production
-    methods: ['GET', 'POST', 'PUT', 'DELETE', 'OPTIONS'],
+    origin: '*', // Lock down to localhost if exposed beyond loopback
+    methods: ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS'],
     allowedHeaders: ['*'],
     credentials: true
 }));
@@ -56,7 +58,8 @@ const startBackgroundLoops = () => {
 
     console.log(">>> [SYSTEM] Initializing Workboard Orchestrator (5s pulse)...");
     orchestratorInterval = setInterval(async () => {
-        if (isOrchestratorRunning) return; // Prevent overlapping pulses
+        // Yield to active interactive chat turns so port 8080 never collides
+        if (isOrchestratorRunning || isChatTurnActive()) return;
 
         isOrchestratorRunning = true;
         try {
@@ -80,12 +83,12 @@ async function bootHarness() {
         // Dynamically Load Skill Playbooks
         await initializeSkillEngine();
 
-        // Initialize Crons and Controler
+        // Initialize Crons and Controller
         syncCrons();
 
         // Initialize the master application
         const server = app.listen(PORT, () => {
-            console.log(`>>> Booting Axxanoid Harness ....`);
+            console.log(`>>> Booting Axxanoid Harness (Option 3 Brand-Lane + Phase 6 Studio Agents)...`);
             console.log(`>>> API Listening on http://127.0.0.1:${PORT}`);
             // Initialize WebSockets
             initWebSocketServer(server);
@@ -94,7 +97,7 @@ async function bootHarness() {
             startBackgroundLoops();
         });
 
-        // 4. Graceful Shutdown
+        // Graceful Shutdown
         process.on('SIGINT', () => {
             console.log("\n>>> [SYSTEM] Shutting down daemon, Terminating heartbeat...");
             clearInterval(heartbeatInterval);

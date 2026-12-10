@@ -1,0 +1,28 @@
+{
+  "agent_id": "averagebot",
+  "display_name": "AverageBot",
+  "brand": "Average Stoner (averagestoner.com)",
+  "tier": 2,
+  "enabled": true,
+  "assigned_model": "qwen2.5-coder-14b-instruct",
+  "workspace_path": "/workspaces/agents/averagebot/",
+  "allowed_tools": [
+    "read_file",
+    "write_file",
+    "patch_file",
+    "list_files",
+    "web_fetch",
+    "rag_search",
+    "rag_ingest",
+    "chat_search",
+    "workboard_read",
+    "workboard_create",
+    "workboard_mutate"
+  ],
+  "allowed_skills": [
+    "as_seo_brief",
+    "as_redirect_auditor",
+    "as_fb_community_hooks",
+    "memory_retrieval"
+  ]
+}

@@ -1,18 +1,28 @@
 {
   "agent_id": "axxbot",
+  "display_name": "AxxBot",
+  "brand": "Axxanoid Studios LLC",
   "tier": 1,
+  "enabled": true,
   "assigned_model": "qwen2.5-coder-14b-instruct",
   "workspace_path": "/workspaces/agents/axxbot/",
   "allowed_tools": [
     "workboard_*",
     "list_files",
     "read_file",
+    "write_file",
+    "patch_file",
+    "web_fetch",
+    "axxanoid_remote",
     "chat_search",
     "rag_search",
     "rag_ingest",
     "get_agent_skills"
   ],
   "allowed_skills": [
+    "spec_architect",
+    "studio_task_execution",
+    "studio_lead_triage",
     "triage_*",
     "system_audit",
     "memory_retrieval",
