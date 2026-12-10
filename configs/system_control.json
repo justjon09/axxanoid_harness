@@ -39,20 +39,12 @@
     "content_generation": true
   },
   "crons": {
-    "axxanoid_studio_tasks": {
+    "axxanoid_studio_poller": {
       "enabled": false,
       "mode": "workboard_stage",
-      "script": "scripts/crons/axxanoid_studio/tasks_agent.py",
+      "script": "scripts/crons/axxanoid_studio/studio_poller.py",
       "interval_ms": 120000,
-      "description": "Phase 6 Local 'tasks' Agent: Polls GET /api/remote/task-leads (+ optional IMAP AgentTaskNotification), executes on M4 Pro + RAG, posts notes, updates status, and stages/sends tracked emails.",
-      "debug": true
-    },
-    "axxanoid_studio_admin": {
-      "enabled": false,
-      "mode": "workboard_stage",
-      "script": "scripts/crons/axxanoid_studio/admin_assistant.py",
-      "interval_ms": 300000,
-      "description": "Phase 6 Local Admin Engineering Assistant: Polls GET /api/remote/leads (all Contact.jsx leads), summarizes scope/fit, drafts replies, logs notes, and stages CEO QA cards.",
+      "description": "Phase 6 Thin Poller (zero LLM calls): Polls /api/remote/task-leads, /api/remote/leads, and optional IMAP AgentTaskNotification emails, queueing Workboard cards directly for @AxxBot.",
       "debug": true
     },
     "ll_b2b_coffee": {

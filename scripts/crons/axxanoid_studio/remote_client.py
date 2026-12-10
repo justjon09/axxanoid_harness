@@ -1,7 +1,5 @@
 import json
 import sqlite3
-import subprocess
-import sys
 import uuid
 from pathlib import Path
 from typing import Any, Dict, List, Optional
@@ -10,16 +8,15 @@ from urllib import error, parse, request
 from config import (
     HARNESS_API_URL,
     HARNESS_DB_PATH,
-    LLAMA_ENGINE_URL,
-    RAG_BRIDGE_PATH,
     STATE_DB_PATH,
     STUDIO_API_BASE,
+    STUDIO_REMOTE_AGENT_ID,
     STUDIO_REMOTE_API_KEY,
 )
 
 
 class LocalStateStore:
-    """Tracks processed lead IDs and IMAP UIDs so pollers never double-process."""
+    """Tracks ingested lead IDs and IMAP UIDs so studio_poller never duplicates cards."""
 
     def __init__(self, db_path: Path = STATE_DB_PATH):
         self.db_path = db_path
@@ -27,183 +24,110 @@ class LocalStateStore:
         self.conn.execute("PRAGMA journal_mode=WAL;")
         self.conn.execute(
             """
-            CREATE TABLE IF NOT EXISTS processed_items (
-                agent_name TEXT NOT NULL,
+            CREATE TABLE IF NOT EXISTS seen_items (
+                source TEXT NOT NULL,
                 item_key TEXT NOT NULL,
-                status TEXT NOT NULL,
-                processed_at DATETIME DEFAULT CURRENT_TIMESTAMP,
-                PRIMARY KEY (agent_name, item_key)
+                card_id TEXT,
+                seen_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+                PRIMARY KEY (source, item_key)
             )
             """
         )
         self.conn.commit()
 
-    def is_processed(self, agent_name: str, item_key: str) -> bool:
+    def is_seen(self, source: str, item_key: str) -> bool:
         cur = self.conn.execute(
-            "SELECT 1 FROM processed_items WHERE agent_name = ? AND item_key = ?",
-            (agent_name, str(item_key)),
+            "SELECT 1 FROM seen_items WHERE source = ? AND item_key = ?",
+            (source, str(item_key)),
         )
         return cur.fetchone() is not None
 
-    def mark_processed(self, agent_name: str, item_key: str, status: str = "done") -> None:
+    def mark_seen(self, source: str, item_key: str, card_id: str) -> None:
         self.conn.execute(
             """
-            INSERT OR REPLACE INTO processed_items (agent_name, item_key, status, processed_at)
+            INSERT OR REPLACE INTO seen_items (source, item_key, card_id, seen_at)
             VALUES (?, ?, ?, CURRENT_TIMESTAMP)
             """,
-            (agent_name, str(item_key), status),
+            (source, str(item_key), card_id),
         )
         self.conn.commit()
 
 
-class StudioRemoteClient:
-    """HTTP client for Axxanoid Studios /api/remote/* endpoints (zero external deps)."""
+class StudioRemotePollerClient:
+    """Zero-dependency HTTP poller for Axxanoid Studios Laravel /api/remote/* endpoints."""
 
-    def __init__(self, base_url: str = STUDIO_API_BASE, api_key: str = STUDIO_REMOTE_API_KEY):
+    def __init__(
+        self,
+        base_url: str = STUDIO_API_BASE,
+        agent_id: str = STUDIO_REMOTE_AGENT_ID,
+        api_key: str = STUDIO_REMOTE_API_KEY,
+    ):
         self.base_url = base_url.rstrip("/")
+        self.agent_id = agent_id
         self.api_key = api_key
 
     def _headers(self) -> Dict[str, str]:
-        headers = {
-            "Content-Type": "application/json",
+        return {
+            "X-API-AID": self.agent_id,
+            "X-API-KEY": self.api_key,
             "Accept": "application/json",
-            "User-Agent": "AxxanoidHarness-MacAgent/1.0",
+            "Content-Type": "application/json",
+            "User-Agent": "AxxanoidHarness-StudioPoller/1.0",
         }
-        if self.api_key:
-            headers["X-API-Key"] = self.api_key
-            headers["Authorization"] = f"Bearer {self.api_key}"
-        return headers
 
-    def _request(self, method: str, path: str, payload: Optional[Dict[str, Any]] = None) -> Any:
-        if not self.base_url:
-            raise RuntimeError("AXXANOID_STUDIO_API_BASE is not set in .env.")
+    def _get_json(self, path: str) -> Any:
+        if not self.base_url or not self.api_key:
+            raise RuntimeError("AXXANOID_STUDIO_API_BASE and AXXANOID_REMOTE_API_KEY must be set in .env.")
         url = f"{self.base_url}{path}"
-        data = json.dumps(payload).encode("utf-8") if payload is not None else None
-        req = request.Request(url, data=data, headers=self._headers(), method=method)
+        req = request.Request(url, headers=self._headers(), method="GET")
         try:
             with request.urlopen(req, timeout=20) as resp:
                 raw = resp.read().decode("utf-8").strip()
                 return json.loads(raw) if raw else {}
         except error.HTTPError as exc:
             body = exc.read().decode("utf-8", errors="replace")[:400]
-            raise RuntimeError(f"HTTP {exc.code} {method} {url}: {body}") from exc
+            raise RuntimeError(f"HTTP {exc.code} GET {url}: {body}") from exc
         except error.URLError as exc:
-            raise RuntimeError(f"Network error {method} {url}: {exc.reason}") from exc
+            raise RuntimeError(f"Network error GET {url}: {exc.reason}") from exc
 
     @staticmethod
     def _unwrap_list(resp: Any) -> List[Dict[str, Any]]:
         if isinstance(resp, list):
             return resp
         if isinstance(resp, dict):
-            for key in ("leads", "tasks", "data", "items", "results"):
+            for key in ("leads", "task_leads", "data", "items", "results"):
                 if isinstance(resp.get(key), list):
                     return resp[key]
         return []
 
-    def get_task_leads(self, status: Optional[str] = "new") -> List[Dict[str, Any]]:
-        qs = f"?{parse.urlencode({'status': status})}" if status else ""
-        resp = self._request("GET", f"/api/remote/task-leads{qs}")
+    def get_task_leads(self, status: str = "new", task_slug: Optional[str] = None) -> List[Dict[str, Any]]:
+        params: Dict[str, str] = {"status": status}
+        if task_slug:
+            params["task_slug"] = task_slug
+        resp = self._get_json(f"/api/remote/task-leads?{parse.urlencode(params)}")
         return self._unwrap_list(resp)
 
-    def get_all_leads(self, status: Optional[str] = "new") -> List[Dict[str, Any]]:
-        qs = f"?{parse.urlencode({'status': status})}" if status else ""
+    def get_all_leads(self, status: str = "new") -> Optional[List[Dict[str, Any]]]:
+        """Returns list of inbound Contact.jsx leads, or None if /api/remote/leads is not yet mounted (404)."""
         try:
-            resp = self._request("GET", f"/api/remote/leads{qs}")
+            resp = self._get_json(f"/api/remote/leads?{parse.urlencode({'status': status})}")
             return self._unwrap_list(resp)
         except RuntimeError as exc:
             if "HTTP 404" in str(exc):
-                raise RuntimeError(
-                    "GET /api/remote/leads returned 404. Add /api/remote/leads alongside "
-                    "/api/remote/task-leads on the Axxanoid Studios backend to cover all Contact.jsx leads."
-                ) from exc
+                return None
             raise
 
-    def post_note(self, lead_id: str, note: str, author: str = "mac-local-agent") -> Any:
-        return self._request(
-            "POST",
-            f"/api/remote/leads/{parse.quote(str(lead_id))}/notes",
-            {"note": note, "author": author},
-        )
 
-    def update_status(self, lead_id: str, status: str) -> Any:
-        return self._request(
-            "PATCH",
-            f"/api/remote/leads/{parse.quote(str(lead_id))}/status",
-            {"status": status},
-        )
-
-    def send_tracked_email(self, lead_id: str, subject: str, body: str) -> Any:
-        return self._request(
-            "POST",
-            f"/api/remote/leads/{parse.quote(str(lead_id))}/email",
-            {"subject": subject, "body": body, "tracked": True},
-        )
-
-
-def query_local_rag(query: str, collection: str = "knowledge", limit: int = 3) -> str:
-    """Queries the Harness local ChromaDB + Nomic (:8081) RAG bridge."""
-    if not RAG_BRIDGE_PATH.exists():
-        return ""
-    payload = json.dumps({"query": query, "collection": collection, "limit": limit})
-    try:
-        proc = subprocess.run(
-            [sys.executable, str(RAG_BRIDGE_PATH), "search", payload],
-            capture_output=True,
-            text=True,
-            timeout=20,
-            check=False,
-        )
-        if proc.returncode != 0 or not proc.stdout.strip():
-            return ""
-        parsed = json.loads(proc.stdout.strip())
-        if parsed.get("success"):
-            return str(parsed.get("output", ""))[:6000]
-    except Exception:
-        return ""
-    return ""
-
-
-def call_local_llm(
-    system_prompt: str,
-    user_prompt: str,
-    model: str,
-    temperature: float = 0.25,
-    max_tokens: int = 2048,
-) -> str:
-    """Calls local llama-server (M4 Pro Metal) on port 8080."""
-    url = f"{LLAMA_ENGINE_URL}/v1/chat/completions"
-    body = {
-        "model": model,
-        "temperature": temperature,
-        "max_tokens": max_tokens,
-        "stream": False,
-        "messages": [
-            {"role": "system", "content": system_prompt},
-            {"role": "user", "content": user_prompt},
-        ],
-    }
-    req = request.Request(
-        url,
-        data=json.dumps(body).encode("utf-8"),
-        headers={"Content-Type": "application/json"},
-        method="POST",
-    )
-    with request.urlopen(req, timeout=120) as resp:
-        data = json.loads(resp.read().decode("utf-8"))
-        return data["choices"][0]["message"]["content"].strip()
-
-
-def stage_workboard_card(
+def enqueue_axxbot_card(
     title: str,
     description: str,
-    assignee: str = "ceo",
     result_payload: Optional[Dict[str, Any]] = None,
 ) -> str:
-    """Stages a review card on the Harness Kanban board (API first, SQLite WAL fallback)."""
+    """Enqueues a 'ready' Workboard card assigned directly to @AxxBot."""
     payload = {
         "title": title,
         "description": description,
-        "assignee": assignee,
+        "assignee": "axxbot",
         "status": "ready",
         "result_payload": result_payload,
     }
@@ -228,13 +152,12 @@ def stage_workboard_card(
     conn.execute(
         """
         INSERT INTO workboard_cards (id, title, description, assignee, status, result_payload)
-        VALUES (?, ?, ?, ?, 'ready', ?)
+        VALUES (?, ?, ?, 'axxbot', 'ready', ?)
         """,
         (
             card_id,
             title,
             description,
-            assignee.lower(),
             json.dumps(result_payload, indent=2) if result_payload else None,
         ),
     )
@@ -244,7 +167,7 @@ def stage_workboard_card(
 
 
 def broadcast_chat(sender: str, message: str) -> None:
-    """Posts a non-blocking sender-badged status update into the Harness Command Center."""
+    """Posts a non-blocking status notification into the Harness Command Center."""
     try:
         req = request.Request(
             f"{HARNESS_API_URL}/api/chat/broadcast",

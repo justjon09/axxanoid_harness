@@ -1,23 +1,22 @@
-# Phase 6: Mac-Side Local AI Agents (`M4 Pro -> /api/remote/*`)
+# Phase 6: Consolidated Axxanoid Studios Poller -> `@AxxBot`
 
-This module connects your local Apple Silicon M4 Pro inference stack (`llama-server` on `:8080` + ChromaDB/Nomic RAG on `:8081`) directly to the **Axxanoid Studios** remote backend (`/api/remote/*`).
+Instead of running separate single-shot LLM Python agents, Phase 6 uses a **single thin poller (`studio_poller.py`, zero LLM calls)** that feeds **`@AxxBot`**'s real multi-step Workboard loop (with `rag_search`, `web_fetch`, `write_file`, and `axxanoid_remote`).
 
-## Components
-1. **`tasks_agent.py` (Local "tasks" Agent)** — Polls `GET /api/remote/task-leads` (and optionally IMAP `AgentTaskNotification` emails), executes tasks locally using `Qwen 2.5 14B` / `Llama 3.1 8B` + local RAG, posts structured engineering notes, updates lead status, and either stages a `ceo` QA card (`workboard_stage`, default) or dispatches tracked client emails (`raw`).
-2. **`admin_assistant.py` (Local Admin Engineering Assistant)** — Polls `GET /api/remote/leads` (all inbound `Contact.jsx` leads, skipping `agent_task`), summarizes scope/stack/fit via local RAG, drafts replies, posts internal notes, and stages `ceo` review cards on the Harness Kanban board.
-3. **`tools/custom/axxanoid_remote.ts`** — Gives `@AxxBot` interactive chat & Workboard access to the same `/api/remote/*` endpoints so you can inspect leads or dispatch approved emails directly from the Command Center.
+## How It Works
+1. **`studio_poller.py`** polls:
+   * `GET /api/remote/task-leads?status=new` -> creates a `ready` card for `@AxxBot` (`studio_task_execution` skill).
+   * `GET /api/remote/leads?status=new` (if mounted on Laravel) -> creates a `ready` card for `@AxxBot` (`studio_lead_triage` skill).
+   * Optional IMAP `AgentTaskNotification` emails -> creates a `ready` card for `@AxxBot`.
+2. **`@AxxBot`** picks up the card on the 5-second orchestrator pulse, executes the task (or writes a `PLAN.md` + `ceo` `[PROMPT]` card for Continue.dev if it requires multi-file coding), logs notes via `axxanoid_remote` (`add_lead_note`), marks status `reviewed` (`update_lead_status`), and stages a `ceo` QA card with the drafted tracked email before calling `send_lead_email`.
 
-## Expected Axxanoid Studios Backend Contract (`/api/remote/*`)
-All requests send both `X-API-Key: <AXXANOID_REMOTE_API_KEY>` and `Authorization: Bearer <AXXANOID_REMOTE_API_KEY>`.
+## Exact Laravel `/api/remote/*` Contract (`tools/custom/axxanoid_remote.ts`)
+Headers sent on every call: `X-API-AID` (`AXXANOID_REMOTE_AGENT_ID`), `X-API-KEY` (`AXXANOID_REMOTE_API_KEY`), `Accept: application/json`, `Content-Type: application/json`.
 
-| Method & Endpoint | Purpose | Request / Response Shape |
-| :--- | :--- | :--- |
-| `GET /api/remote/task-leads?status=new` | Poll `agent_task` leads | Returns JSON array or `{ "leads": [...] }` |
-| `GET /api/remote/leads?status=new` | Poll all inbound `Contact.jsx` leads | Add alongside `/api/remote/task-leads`; returns JSON array or `{ "leads": [...] }` |
-| `POST /api/remote/leads/:id/notes` | Log internal agent/engineering notes | Body: `{ "note": "...", "author": "..." }` |
-| `PATCH /api/remote/leads/:id/status` | Update lead/task lifecycle status | Body: `{ "status": "in_progress" \| "awaiting_review" \| "completed" \| "replied" }` |
-| `POST /api/remote/leads/:id/email` | Send tracked client email via Studio backend | Body: `{ "subject": "...", "body": "...", "tracked": true }` |
-
-## Quick Activation
-1. Copy `.env.example` to `.env` in the repo root and set `AXXANOID_STUDIO_API_BASE` and `AXXANOID_REMOTE_API_KEY`.
-2. Open the Harness Command Center (`http://127.0.0.1:8000`) -> **System Controls** -> enable `axxanoid_studio_tasks` and/or `axxanoid_studio_admin` (keep `MODE: WORKBOARD_STAGE` until you verify live output, then optionally switch to `RAW`).
+* `GET /api/remote/task-use` (`get_task_use`)
+* `GET /api/remote/tasks/{slug}` (`get_task`)
+* `POST /api/remote/tasks` (`create_or_update_task`)
+* `GET /api/remote/task-leads?status=new|reviewed|dispatched|closed|all&task_slug=...` (`list_task_leads`)
+* `GET /api/remote/leads?status=...` (`list_leads`, optional route for all `Contact.jsx` leads)
+* `PATCH /api/remote/task-leads/{id}` (`update_lead_status` -> `new | reviewed | dispatched | closed`)
+* `POST /api/remote/task-leads/{id}/notes` (`add_lead_note` -> `{ note, author_name }`)
+* `POST /api/remote/task-leads/{id}/emails` (`send_lead_email` -> `{ subject, body }`)

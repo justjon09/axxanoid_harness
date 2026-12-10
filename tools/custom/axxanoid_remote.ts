@@ -6,39 +6,71 @@ export interface ToolResult {
     error?: string;
 }
 
+const VALID_LEAD_STATUSES = ['new', 'reviewed', 'dispatched', 'closed'] as const;
+
 export const schema: HarnessToolDefinition = {
     name: 'axxanoid_remote',
-    description: 'Interact with the Axxanoid Studios remote backend (/api/remote/*) to poll agent task-leads, fetch all inbound Contact.jsx leads, post internal notes, update lead/task status, or send tracked client emails.',
+    description: 'Interact with the Axxanoid Studios Laravel backend (/api/remote/*) using X-API-AID and X-API-KEY authentication. Supports task discovery, task CRUD, polling task-leads or all Contact.jsx leads, updating lead status (new|reviewed|dispatched|closed), posting notes, and sending click/open-tracked client emails.',
     type: 'tool',
     parameters: {
         action: {
             type: 'string',
-            description: 'One of: list_task_leads | list_leads | post_note | update_status | send_email',
+            description: 'One of: get_task_use | get_task | create_or_update_task | list_task_leads | list_leads | update_lead_status | add_lead_note | send_lead_email',
             required: true
         },
         lead_id: {
             type: 'string',
-            description: 'Required for post_note, update_status, and send_email.',
+            description: 'Lead ID (required for update_lead_status, add_lead_note, send_lead_email).',
+            required: false
+        },
+        slug: {
+            type: 'string',
+            description: 'Task slug (required for get_task; optional for create_or_update_task).',
+            required: false
+        },
+        task_slug: {
+            type: 'string',
+            description: 'Optional task_slug filter for list_task_leads.',
             required: false
         },
         status: {
             type: 'string',
-            description: 'Optional status filter (for list_task_leads/list_leads) or new status value (for update_status, e.g. in_progress, awaiting_review, completed, replied).',
+            description: 'Filter for list_task_leads/list_leads (new|reviewed|dispatched|closed|all) OR new status for update_lead_status (new|reviewed|dispatched|closed).',
             required: false
         },
         note: {
             type: 'string',
-            description: 'Note content for post_note.',
+            description: 'Internal note text for add_lead_note (max 5000 chars).',
+            required: false
+        },
+        author_name: {
+            type: 'string',
+            description: 'Optional author_name for add_lead_note (max 100 chars, defaults to AxxBot).',
             required: false
         },
         subject: {
             type: 'string',
-            description: 'Email subject for send_email.',
+            description: 'Email subject for send_lead_email (max 255 chars).',
             required: false
         },
         body: {
             type: 'string',
-            description: 'Email body text for send_email.',
+            description: 'Email body for send_lead_email (http/https links auto-wrapped for click tracking + open pixel).',
+            required: false
+        },
+        title: {
+            type: 'string',
+            description: 'Task title for create_or_update_task (max 255 chars).',
+            required: false
+        },
+        is_published: {
+            type: 'boolean',
+            description: 'Optional publish flag for create_or_update_task (defaults to true).',
+            required: false
+        },
+        data: {
+            type: 'object',
+            description: 'Task data object for create_or_update_task (data.agent_id defaults to X-API-AID).',
             required: false
         }
     },
@@ -48,68 +80,131 @@ export const schema: HarnessToolDefinition = {
 function getConfig() {
     const baseUrl = (process.env.AXXANOID_STUDIO_API_BASE || '').replace(/\/+$/, '');
     const apiKey = process.env.AXXANOID_REMOTE_API_KEY || '';
-    return { baseUrl, apiKey };
+    const agentId = process.env.AXXANOID_REMOTE_AGENT_ID || 'axxbot';
+    return { baseUrl, apiKey, agentId };
 }
 
 export async function execute(payload: Record<string, any>): Promise<ToolResult> {
-    const { baseUrl, apiKey } = getConfig();
+    const { baseUrl, apiKey, agentId } = getConfig();
     if (!baseUrl) {
         return {
             success: false,
             output: '',
-            error: 'AXXANOID_STUDIO_API_BASE is not configured in .env. Set it (e.g., https://axxanoidstudios.com) before calling axxanoid_remote.'
+            error: 'AXXANOID_STUDIO_API_BASE is not configured in .env (e.g., https://axxanoidstudios.com).'
+        };
+    }
+    if (!apiKey) {
+        return {
+            success: false,
+            output: '',
+            error: 'AXXANOID_REMOTE_API_KEY is not configured in .env.'
         };
     }
 
     const action = String(payload?.action || '').trim();
     const headers: Record<string, string> = {
-        'Content-Type': 'application/json',
-        'Accept': 'application/json'
+        'X-API-AID': agentId,
+        'X-API-KEY': apiKey,
+        'Accept': 'application/json',
+        'Content-Type': 'application/json'
     };
-    if (apiKey) {
-        headers['X-API-Key'] = apiKey;
-        headers['Authorization'] = `Bearer ${apiKey}`;
-    }
 
     let endpoint = '';
     let method = 'GET';
     let bodyObj: Record<string, any> | undefined;
 
-    if (action === 'list_task_leads') {
-        const qs = payload.status ? `?status=${encodeURIComponent(payload.status)}` : '';
-        endpoint = `${baseUrl}/api/remote/task-leads${qs}`;
-        method = 'GET';
-    } else if (action === 'list_leads') {
-        const qs = payload.status ? `?status=${encodeURIComponent(payload.status)}` : '';
-        endpoint = `${baseUrl}/api/remote/leads${qs}`;
-        method = 'GET';
-    } else if (action === 'post_note') {
-        if (!payload.lead_id || !payload.note) {
-            return { success: false, output: '', error: 'post_note requires both "lead_id" and "note".' };
+    switch (action) {
+        case 'get_task_use': {
+            endpoint = `${baseUrl}/api/remote/task-use`;
+            method = 'GET';
+            break;
         }
-        endpoint = `${baseUrl}/api/remote/leads/${encodeURIComponent(payload.lead_id)}/notes`;
-        method = 'POST';
-        bodyObj = { note: payload.note, author: 'axxbot-local-m4' };
-    } else if (action === 'update_status') {
-        if (!payload.lead_id || !payload.status) {
-            return { success: false, output: '', error: 'update_status requires both "lead_id" and "status".' };
+        case 'get_task': {
+            if (!payload.slug) {
+                return { success: false, output: '', error: 'get_task requires "slug".' };
+            }
+            endpoint = `${baseUrl}/api/remote/tasks/${encodeURIComponent(String(payload.slug))}`;
+            method = 'GET';
+            break;
         }
-        endpoint = `${baseUrl}/api/remote/leads/${encodeURIComponent(payload.lead_id)}/status`;
-        method = 'PATCH';
-        bodyObj = { status: payload.status };
-    } else if (action === 'send_email') {
-        if (!payload.lead_id || !payload.subject || !payload.body) {
-            return { success: false, output: '', error: 'send_email requires "lead_id", "subject", and "body".' };
+        case 'create_or_update_task': {
+            if (!payload.title || !payload.data || typeof payload.data !== 'object') {
+                return { success: false, output: '', error: 'create_or_update_task requires "title" (string) and "data" (object).' };
+            }
+            endpoint = `${baseUrl}/api/remote/tasks`;
+            method = 'POST';
+            bodyObj = {
+                title: String(payload.title).slice(0, 255),
+                ...(payload.slug ? { slug: String(payload.slug).slice(0, 255) } : {}),
+                is_published: payload.is_published !== undefined ? Boolean(payload.is_published) : true,
+                data: {
+                    agent_id: agentId,
+                    ...payload.data
+                }
+            };
+            break;
         }
-        endpoint = `${baseUrl}/api/remote/leads/${encodeURIComponent(payload.lead_id)}/email`;
-        method = 'POST';
-        bodyObj = { subject: payload.subject, body: payload.body, tracked: true };
-    } else {
-        return {
-            success: false,
-            output: '',
-            error: `Unknown action "${action}". Valid actions: list_task_leads, list_leads, post_note, update_status, send_email.`
-        };
+        case 'list_task_leads': {
+            const params = new URLSearchParams();
+            if (payload.status) params.set('status', String(payload.status));
+            if (payload.task_slug) params.set('task_slug', String(payload.task_slug));
+            const qs = params.toString() ? `?${params.toString()}` : '';
+            endpoint = `${baseUrl}/api/remote/task-leads${qs}`;
+            method = 'GET';
+            break;
+        }
+        case 'list_leads': {
+            const params = new URLSearchParams();
+            if (payload.status) params.set('status', String(payload.status));
+            const qs = params.toString() ? `?${params.toString()}` : '';
+            endpoint = `${baseUrl}/api/remote/leads${qs}`;
+            method = 'GET';
+            break;
+        }
+        case 'update_lead_status': {
+            const status = String(payload.status || '').toLowerCase();
+            if (!payload.lead_id || !VALID_LEAD_STATUSES.includes(status as any)) {
+                return {
+                    success: false,
+                    output: '',
+                    error: `update_lead_status requires "lead_id" and "status" in: ${VALID_LEAD_STATUSES.join(', ')}.`
+                };
+            }
+            endpoint = `${baseUrl}/api/remote/task-leads/${encodeURIComponent(String(payload.lead_id))}`;
+            method = 'PATCH';
+            bodyObj = { status };
+            break;
+        }
+        case 'add_lead_note': {
+            if (!payload.lead_id || !payload.note) {
+                return { success: false, output: '', error: 'add_lead_note requires "lead_id" and "note".' };
+            }
+            endpoint = `${baseUrl}/api/remote/task-leads/${encodeURIComponent(String(payload.lead_id))}/notes`;
+            method = 'POST';
+            bodyObj = {
+                note: String(payload.note).slice(0, 5000),
+                author_name: String(payload.author_name || 'AxxBot').slice(0, 100)
+            };
+            break;
+        }
+        case 'send_lead_email': {
+            if (!payload.lead_id || !payload.subject || !payload.body) {
+                return { success: false, output: '', error: 'send_lead_email requires "lead_id", "subject", and "body".' };
+            }
+            endpoint = `${baseUrl}/api/remote/task-leads/${encodeURIComponent(String(payload.lead_id))}/emails`;
+            method = 'POST';
+            bodyObj = {
+                subject: String(payload.subject).slice(0, 255),
+                body: String(payload.body)
+            };
+            break;
+        }
+        default:
+            return {
+                success: false,
+                output: '',
+                error: `Unknown action "${action}". Valid actions: get_task_use, get_task, create_or_update_task, list_task_leads, list_leads, update_lead_status, add_lead_note, send_lead_email.`
+            };
     }
 
     try {
@@ -121,17 +216,23 @@ export async function execute(payload: Record<string, any>): Promise<ToolResult>
 
         const text = await res.text();
         if (!res.ok) {
+            const hint = action === 'list_leads' && res.status === 404
+                ? ' (Mount GET /api/remote/leads on the Laravel backend alongside /api/remote/task-leads to inspect all Contact.jsx leads.)'
+                : '';
             return {
                 success: false,
                 output: '',
-                error: `Remote API HTTP ${res.status} (${method} ${endpoint}): ${text.slice(0, 400)}`
+                error: `Remote API HTTP ${res.status} (${method} ${endpoint}): ${text.slice(0, 400)}${hint}`
             };
         }
 
-        return {
-            success: true,
-            output: text.slice(0, 10000)
-        };
+        // Keep output safely bounded for 16k local context windows
+        const maxChars = action === 'get_task_use' ? 11000 : 9500;
+        const output = text.length > maxChars
+            ? `${text.slice(0, maxChars)}\n...[TRUNCATED AT ${maxChars} CHARS]`
+            : text;
+
+        return { success: true, output };
     } catch (err: any) {
         return {
             success: false,
