@@ -1,6 +1,10 @@
 import fs from 'fs';
 import path from 'path';
+import { fileURLToPath } from 'url';
 import { HarnessToolDefinition } from '../../engine/translator.ts';
+
+const __filename = fileURLToPath(import.meta.url);
+const __dirname = path.dirname(__filename);
 
 export interface ToolResult {
     success: boolean;
@@ -18,8 +22,8 @@ export const schema: HarnessToolDefinition = {
 
 export async function execute(payload: Record<string, any>): Promise<ToolResult> {
     try {
-        const agentsDir = path.resolve(process.cwd(), '../../agents');
-        // const agentsDir = path.resolve(__dirname, '../../agents');
+        // const agentsDir = path.resolve(process.cwd(), '../../agents');
+        const agentsDir = path.resolve(__dirname, '../../agents');
         if (!fs.existsSync(agentsDir)) return { success: false, output: '', error: 'Agents directory not found.' };
 
         const roster: Record<string, any> = {};

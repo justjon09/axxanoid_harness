@@ -25,7 +25,7 @@
     "bounty_hunter": false,
     "docker_ci_runner": true,
     "web_scraping": true,
-    "content_generation": true
+    "content_generation": false
   },
   "crons": {
     "as_directory_pipeline": {

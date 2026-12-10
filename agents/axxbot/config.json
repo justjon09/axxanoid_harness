@@ -5,6 +5,7 @@
   "workspace_path": "/workspaces/agents/axxbot/",
   "allowed_tools": [
     "workboard_*",
+    "list_files",
     "read_file",
     "chat_search",
     "rag_search",
@@ -15,6 +16,6 @@
     "triage_*",
     "system_audit",
     "memory_retrieval",
-    "bounty_hunter"
+    "task_decomposition"
   ]
 }

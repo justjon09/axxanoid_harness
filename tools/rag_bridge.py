@@ -67,14 +67,64 @@ def main():
     elif mode == "search":
         query = payload["query"]
         n_results = payload.get("limit", 3)
+        max_doc_chars = 15000  # Safety ceiling for full-document reconstruction
         
         embedding = get_embedding(query)
         results = collection.query(query_embeddings=[embedding], n_results=n_results)
         
         docs = results['documents'][0] if results['documents'] else []
         metas = results['metadatas'][0] if results['metadatas'] else []
-        out = [{"source": m.get("source", "unknown"), "content": d} for d, m in zip(docs, metas)]
-            
+
+        # Deduplicate sources while strictly preserving similarity rank order
+        ordered_sources = []
+        source_matched_chunks = {}
+        
+        for doc, meta in zip(docs, metas):
+            src = meta.get("source", "unknown")
+            chunk_idx = meta.get("chunk", 0)
+            if src not in ordered_sources:
+                ordered_sources.append(src)
+                source_matched_chunks[src] = []
+            source_matched_chunks[src].append((chunk_idx, doc))
+        
+        out = []
+        for rank, src in enumerate(ordered_sources):
+            if rank == 0 and src != "unknown":
+                # Top Rank: Reconstruct full document in sequential chunk order
+                full_source_data = collection.get(where={"source": src})
+                src_docs = full_source_data.get("documents", [])
+                src_metas = full_source_data.get("metadatas", [])
+                
+                if src_docs and src_metas:
+                    paired = sorted(
+                        zip(src_metas, src_docs),
+                        key=lambda x: x[0].get("chunk", 0)
+                    )
+                    full_text = "".join([d for _, d in paired])
+                    if len(full_text) > max_doc_chars:
+                        full_text = full_text[:max_doc_chars] + "\n...[DOCUMENT TRUNCATED AT SAFETY LIMIT]"
+                    out.append({
+                        "source": src,
+                        "type": "full_document",
+                        "content": full_text
+                    })
+                else:
+                    # Fallback if get() returns empty
+                    sorted_hits = [d for _, d in sorted(source_matched_chunks[src], key=lambda x: x[0])]
+                    out.append({
+                        "source": src,
+                        "type": "supplemental_chunks",
+                        "content": "\n\n".join(sorted_hits)
+                    })
+            else:
+                # Remaining Sources: Return only matching chunks sorted in document order
+                sorted_hits = [d for _, d in sorted(source_matched_chunks[src], key=lambda x: x[0])]
+                out.append({
+                    "source": src,
+                    "type": "supplemental_chunks",
+                    "content": "\n\n...\n\n".join(sorted_hits)
+                })
+                
         print(json.dumps({"success": True, "output": json.dumps(out, indent=2)}))
 
 if __name__ == "__main__":

@@ -1,6 +1,7 @@
 import fs from 'fs';
 import path from 'path';
 import { HarnessToolDefinition } from '../../engine/translator.ts';
+import { broadcastUpdate } from '../../channels/web/ws-server.ts';
 
 // Re-exporting ToolResult interface here temporarily until we build the auto-loader
 export interface ToolResult {
@@ -46,10 +47,13 @@ export async function execute(payload: Record<string, any>): Promise<ToolResult>
                 error: `File write verification failed. File at ${payload.path} was not created or is empty.`
             };
         }
+
+        const msg = `Successfully wrote ${payload.content.length} characters to ${filePath}`;
+        broadcastUpdate('telemetry_log', `[WRITE_FILE] ${msg}`);
         
         return {
             success: true,
-            output: `Successfully wrote ${payload.content.length} characters to ${payload.path}`
+            output: msg
         };
     } catch (err: any) {
         return {

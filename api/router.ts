@@ -166,14 +166,14 @@ restRouter.post('/chat', async (req, res) => {
         // Skill Summary Compiler with Explicit Read Instructions
         let skillContext = '';
         if (allowedSkillsList.length > 0) {
-            skillContext += `# Available Operational Procedures (Skills)\n`;
-            skillContext += `The following are predefined processes provided by the CEO. Skills are NOT executable tools. To execute a process, you MUST use the 'read_file' tool on the specified Path to load the full instructions into context before taking action.\n\n`;
+            skillContext += `# Available Procedure Instructions\n`;
+            skillContext += `The following are predefined Procedure Instructions. Procedure Instructions are NOT executable. To follow a Procedure Instruction, you MUST use the 'read_file' tool on the specified Instruction File Path to load the full instructions into context before taking action.\n\n`;
             for (const [skillId, skillData] of SkillRegistry.entries()) {
                 if (isAllowed(skillId, allowedSkillsList)) {
                     const descMatch = skillData.content.match(/## Description\s*([\s\S]*?)(?=\n##|$)/);
-                    const description = descMatch ? descMatch[1].trim() : "Standard operational pocedure.";
+                    const description = descMatch ? descMatch[1].trim() :  "Procedure Instruction";
                     const absPath = path.resolve(__dirname, '../skills', skillData.sourceDir, `${skillId}.md`);
-                    skillContext += `- Name: ${skillId}\n  Description: ${description}\n  Path: ${absPath}\n\n`;     
+                    skillContext += `- Procedure Instruction: ${skillId}\n  Description: ${description}\n  Instruction File Path: ${absPath}\n\n`;   
                 }
             }
         }
@@ -304,9 +304,15 @@ restRouter.post('/chat', async (req, res) => {
                 }
 
                 if (!isAllowed(action.target, allowedToolsList)) {
-                    broadcastUpdate('telemetry_log', `[SYSTEM BLOCK] Unauthorized tool attempt: ${action.target}`);
-                    formattedMessages.push({ role: 'assistant', content: completion.content });
-                    formattedMessages.push({ role: 'user', content: `[SYSTEM ERROR] You do not have permission to use the tool '${action.target}'.` });
+                    if (SkillRegistry.has(action.target) && isAllowed(action.target, allowedSkillsList)) {
+                        broadcastUpdate('telemetry_log', `[INFO BLOCK] Attempting to call a Procedure Instruction as a tool: ${action.target}`);
+                        formattedMessages.push({ role: 'assistant', content: completion.content });
+                        formattedMessages.push({ role: 'user', content: `[SYSTEM TOOL RESULT] '${action.target}' is a Procedure Instruction.\n\n${SkillRegistry.get(action.target)?.content}` });
+                    } else {
+                        broadcastUpdate('telemetry_log', `[SECURITY BLOCK] Unauthorized tool attempt: ${action.target}`);
+                        formattedMessages.push({ role: 'assistant', content: completion.content });
+                        formattedMessages.push({ role: 'user', content: `ERROR: You do not have permission to use the tool '${action.target}'. Review your constraints.` });
+                    }
                 } else {
                     broadcastUpdate('telemetry_log', `[SYSTEM] ${tier1Agent.toUpperCase()} executing ${action.target}...`);
                     const executionResult = await executeTool(action.target, action.payload);

@@ -1,7 +1,7 @@
-# SKILL: system_telemetry
+# PROCEDURE INSTRUCTION: system_telemetry
 
 ## Description
-This skill defines the standard operating procedure for checking the health and resource utilization of the host machine (Apple Silicon Mac).
+Defines the standard process for checking the health and resource utilization of the host machine.
 
 ## Execution Steps
 When instructed to perform a system audit or check telemetry, you MUST execute the following steps in order using the `run_terminal` tool:

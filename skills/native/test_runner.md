@@ -1,9 +1,9 @@
-# SKILL: test_runner
+# PROCEDURE INSTRUCTION: test_runner
 
 ## Description
-Standard operating procedure for executing test suites and verifying code. Ensures agents safely report test outcomes without crashing the JSON parser with massive terminal logs.
+Defines process for executing test suites and verifying code. Ensures agents safely report test outcomes without crashing the JSON parser with massive terminal logs.
 
-## Execution & Reporting Protocol
+## Execution Steps
 
 **1. Execute the Test**
 Run the required test suite using the appropriate tool (`run_terminal` or `run_docker_terminal`). 

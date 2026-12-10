@@ -1,9 +1,9 @@
-# SKILL: task_decomposition
+# PROCEDURE INSTRUCTION: task_decomposition
 
 ## Description
-Core orchestration playbook for the Chief of Staff (AxxBot). Defines how to translate CEO objectives into a Master Project Card and break it down into atomic, specialist-assigned child cards without losing critical context.
+Defines how to translate provided objectives into a Master Project Card and break it down into atomic, specialist-assigned child cards without losing critical context.
 
-## Execution Rules
+## Execution Steps
 
 **1. The Master Project Card (The Source of Truth)**
 Before creating tier 2 tasks, you MUST use `workboard_create` to spawn a single Master Project Card and assign it to yourself. You MUST compile the CEO's instructions, pseudo-code, and requirements into the Master Project Card. This is your primary monitoring and management card.

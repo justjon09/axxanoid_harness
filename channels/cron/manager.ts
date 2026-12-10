@@ -1,9 +1,13 @@
 import fs from 'fs';
 import path from 'path';
+import { fileURLToPath } from 'url';
 import { spawn } from 'child_process';
 import { broadcastUpdate } from '../web/ws-server.ts';
 
-const CONTROL_FILE = path.resolve(process.cwd(), 'configs/system_control.json');
+const __filename = fileURLToPath(import.meta.url);
+const __dirname = path.dirname(__filename);
+
+const CONTROL_FILE = path.resolve(__dirname, '../../configs/system_control.json');
 const activeIntervals = new Map<string, NodeJS.Timeout>();
 
 export function syncCrons() {
@@ -29,8 +33,8 @@ export function syncCrons() {
 }
 
 async function runCronScript(cronId: string, scriptPath: string, debugMode: boolean = false) {
-    const absolutePath = path.resolve(process.cwd(), scriptPath);
-    const pythonExec = path.resolve(process.cwd(), 'axx_env/bin/python');
+    const absolutePath = path.resolve(__dirname, '../../', scriptPath);
+    const pythonExec = path.resolve(__dirname, '../../axx_env/bin/python');
 
     if (!fs.existsSync(absolutePath)) {
         console.warn(`>>> [CRON ERROR] Script not found: ${absolutePath}`);

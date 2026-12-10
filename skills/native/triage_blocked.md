@@ -1,11 +1,10 @@
-# SKILL: triage_blocked
+# PROCEDURE INSTRUCTION: triage_blocked
 
 ## Description
-Advanced multi-turn triage playbook for AxxBot (Tier 1 Chief of Staff). Handles blocked task evaluation, remediation delegation, and programatic unblocking.
+Defines advanced multi-turn triage process. Handles blocked task evaluation, remediation delegation, and programatic unblocking.
 
----
-
-## Step-by-Step Triage Protocol
+## Execution Steps
+**Step-by-Step Triage Protocol**
 
 ### Phase 1: Missing Need Identification
 1. **Inspect Blocked Card:** Use `workboard_read` with `card_id` set to the target blocked card ID specified in your task description.

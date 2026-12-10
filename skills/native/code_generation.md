@@ -1,7 +1,7 @@
-# SKILL: code_generation
+# PROCEDURE INSTRUCTION: code_generation
 
 ## Description
-The core playbook for the Lead Coder (Noid). Defines strict rules for reading, patching, and writing files without hallucinating unnecessary sub-tasks or project management overhead.
+Defines strict rules for reading, patching, and writing files without hallucinating unnecessary sub-tasks or project management overhead.
 
 ## The Anti-Procrastination Rule
 You are a worker, not a project manager. 

@@ -141,9 +141,10 @@ export function getReadyTasks(): WorkboardCard[] {
     return db.prepare(`
         SELECT * FROM workboard_cards 
         WHERE status = 'ready' 
-        AND LOWER(assignee) NOT IN ?
+        AND LOWER(assignee) NOT IN ('ceo', 'human')
+        AND updated_at <= datetime('now', '-15 seconds')
         ORDER BY created_at ASC
-    `).all("('ready', 'in_progress')") as WorkboardCard[];
+    `).all() as WorkboardCard[];
 }
 
 /**
@@ -210,21 +211,16 @@ export async function processTask(task: WorkboardCard) {
     // Skill Summary Compiler with Explicit Read Instructions
     let skillContext = '';
     if (allowedSkillsList.length > 0) {
-        skillContext += `# Available Operational Procedures (Skills)\n`;
-        skillContext += `The following are predefined processes provided by the CEO. Skills are NOT executable tools. To execute a process, you MUST use the 'read_file' tool on the specified Path to load the full instructions into context before taking action.\n\n`;
+        skillContext += `# Available Procedure Instructions\n`;
+        skillContext += `The following are predefined Procedure Instructions. Procedure Instructions are NOT executable. To follow a Procedure Instruction, you MUST use the 'read_file' tool on the specified Instruction File Path to load the full instructions into context before taking action.\n\n`;
         
         for (const [skillId, skillData] of SkillRegistry.entries()) {
             if (isAllowed(skillId, allowedSkillsList)) {
                 const descMatch = skillData.content.match(/## Description\s*([\s\S]*?)(?=\n##|$)/);
-                const description = descMatch ? descMatch[1].trim() : "Standard operational procedure.";
+                const description = descMatch ? descMatch[1].trim() : "Procedure Instruction";
                 const absPath = path.resolve(__dirname, '../skills', skillData.sourceDir, `${skillId}.md`);
-                skillContext += `- Skill Name: ${skillId}\n  Description: ${description}\n  Path: ${absPath}\n\n`;     
+                skillContext += `- Procedure Instruction: ${skillId}\n  Description: ${description}\n  Instruction File Path: ${absPath}\n\n`;    
             }
-        }
-    }
-    for (const [skillId, skillData] of SkillRegistry.entries()) {
-        if (isAllowed(skillId, allowedSkillsList)) {
-            skillContext += `\n\n${skillData.content}`;
         }
     }
     
@@ -323,7 +319,7 @@ export async function processTask(task: WorkboardCard) {
                 const candidateContent = action.payload?.content || action.raw_response || completion.content;
                 console.warn(`>>> [PROSE REJECTED] Worker [${task.assignee.toUpperCase()}] returned prose instead of a tool call.\n\n Content:\n${candidateContent}`);
 
-                conversationHistory.push({ role: 'assistant', content: completion.content.substring(0, 200) + '\n...[SYNTAX ERROR TRUNCATED]' });
+                conversationHistory.push({ role: 'assistant', content: completion.content.substring(0, 200) + '\n...[TRUNCATED]' });
                 conversationHistory.push({
                     role: 'user',
                     content: 'ERROR: Conversational responses are rejected. You must output a JSON tool_call payload (e.g. write_file or run_terminal) to perform physical work on the OS.'
@@ -351,8 +347,16 @@ export async function processTask(task: WorkboardCard) {
                     lastActionSignature = currentSignature;
                 }
                 continue;
-            }
-
+            } else 
+            // Tier 1 agent finished delegating/triaging and output a summary message
+            if (!isWorker && action.type === 'user_message') {
+                taskCompleted = true;
+                lastResultPayload = { 
+                    timestamp: new Date().toISOString(),
+                    agent: task.assignee,
+                    action 
+                };
+            } else
             // OS TOOL EXECUTION GATE
             if (action.type === 'tool_call' && action.target) {
                 const currentSignature = `${action.target}:${JSON.stringify(action.payload)}`;
@@ -382,9 +386,9 @@ export async function processTask(task: WorkboardCard) {
                  // Double check permissions at the execution gate
                 if (!isAllowed(action.target, allowedToolsList)) {
                     if (SkillRegistry.has(action.target) && isAllowed(action.target, allowedSkillsList)) {
-                        console.warn(`>>> [INFO BLOCK] ${task.assignee.toUpperCase()} is attempting to call a skill as a tool: ${action.target}`);
+                        console.warn(`>>> [INFO BLOCK] ${task.assignee.toUpperCase()} is attempting to call a Procedure Instruction as a tool: ${action.target}`);
                         conversationHistory.push({ role: 'assistant', content: completion.content });
-                        conversationHistory.push({ role: 'system', content: `[SYSTEM TOOL RESULT] '${action.target}' is a Skill. Read and Follow Skill to continue.\n\n${SkillRegistry.get(action.target)?.content}` });
+                        conversationHistory.push({ role: 'user', content: `[SYSTEM TOOL RESULT] '${action.target}' is a Procedure Instruction.\n\n${SkillRegistry.get(action.target)?.content}` });
                         continue;
                     } else {
                         console.warn(`>>> [SECURITY BLOCK] ${task.assignee.toUpperCase()} attempted to use unauthorized tool: ${action.target}`);
@@ -413,7 +417,7 @@ export async function processTask(task: WorkboardCard) {
                     if (conversationHistory.length > 4) {
                         conversationHistory.splice(2, conversationHistory.length - 4); 
                     }                    
-                    conversationHistory.push({ role: 'assistant', content: completion.content.substring(0, 200) + '\n...[SYNTAX ERROR TRUNCATED]' });
+                    conversationHistory.push({ role: 'assistant', content: completion.content.substring(0, 200) + '\n...[TRUNCATED RESULT]' });
                     conversationHistory.push({
                         role: 'user',
                         content: `TOOL EXECUTION SUCCESS (${action.target}):\n${executionResult.output}\nEvaluate this result and proceed to the next step, or use 'workboard_mutate' if the task is finished.`
@@ -441,13 +445,21 @@ export async function processTask(task: WorkboardCard) {
                         content: `TOOL EXECUTION ERROR (${action.target}): ${executionResult.error}\nFix the issue in your parameters/code and re-issue the tool_call.`
                     });
                 }
-            } else {
-                taskCompleted = true;
+            } else 
+            // Malformed action (e.g., tool_call missing a target) — do NOT mark taskCompleted
+            {
+                console.warn(`>>> [MALFORMED ACTION] ${task.assignee.toUpperCase()} output an incomplete action payload.`);
                 lastResultPayload = { 
                     timestamp: new Date().toISOString(),
                     agent: task.assignee,
+                    error: 'Malformed action: missing target or invalid type.',
                     action 
                 };
+                conversationHistory.push({ role: 'assistant', content: completion.content });
+                conversationHistory.push({
+                    role: 'user',
+                    content: `ERROR: Malformed action payload. You must specify a valid 'target' tool name when type is 'tool_call'.`
+                });
             }
         } catch (error: any) {
             console.error(`>>> [INFERENCE ERROR] Step ${totalSteps} failed: ${error.message}`);
@@ -482,9 +494,18 @@ export async function processTask(task: WorkboardCard) {
     // --- LOOP CLOSURE: Broadcast completion to Chat Feed ---
     if (isWorker && (finalStatus === 'done' || finalStatus === 'failed')) {
         const sysMessage = `[SYSTEM WORKBOARD UPDATE] Task '${task.title}' assigned to ${task.assignee.toUpperCase()} has reached status: ${finalStatus.toUpperCase()}.\nResult: ${JSON.stringify(lastResultPayload)}`;
+
+        const cleanSummary = lastResultPayload?.action?.payload?.result_payload
+            ? (typeof lastResultPayload.action.payload.result_payload === 'object'
+                ? JSON.stringify(lastResultPayload.action.payload.result_payload, null, 2)
+                : String(lastResultPayload.action.payload.result_payload))
+            : JSON.stringify(lastResultPayload, null, 2);
         
         db.prepare(`INSERT INTO chat_history (role, content) VALUES ('system', ?)`).run(sysMessage);
-        broadcastUpdate('chat_msg', { sender: 'SYSTEM', message: `Task '${task.title}' marked ${finalStatus.toUpperCase()}` });
+        broadcastUpdate('chat_msg', { 
+            sender: 'SYSTEM', 
+            message: `Task '${task.title}' (${task.assignee.toUpperCase()}) marked ${finalStatus.toUpperCase()}:\n${cleanSummary}` 
+        });
     }
 }
 

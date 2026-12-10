@@ -1,7 +1,11 @@
 import fs from 'fs';
-import { Server } from 'http';
 import path from 'path';
+import { fileURLToPath } from 'url';
+import { Server } from 'http';
 import { WebSocketServer, WebSocket } from 'ws';
+
+const __filename = fileURLToPath(import.meta.url);
+const __dirname = path.dirname(__filename);
 
 export let wss: WebSocketServer;
 
@@ -11,7 +15,7 @@ export function initWebSocketServer(server: Server) {
     wss.on('connection', (ws: WebSocket) => {
         console.log('>>> [WEBSOCKET] CEO Dashboard Connected.');
         
-        const isPaused = fs.existsSync(path.resolve(process.cwd(), '.PAUSED'));
+        const isPaused = fs.existsSync(path.resolve(__dirname, '../../.PAUSED'));
         ws.send(JSON.stringify({ 
             type: 'system_status', 
             payload: { paused: isPaused, message: 'Harness WS Live' } 

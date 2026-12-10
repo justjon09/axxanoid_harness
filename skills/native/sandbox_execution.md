@@ -1,4 +1,4 @@
-# SKILL: sandbox_execution
+# PROCEDURE INSTRUCTION: sandbox_execution
 
 ## Description
 Safety and pathing guidelines for executing shell commands via `run_terminal`.

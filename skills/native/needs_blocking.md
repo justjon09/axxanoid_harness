@@ -1,8 +1,10 @@
-# SKILL: needs_blocking
+# PROCEDURE INSTRUCTION: needs_blocking
 
+## Description
 If you are executing a task and encounter a hard blocker (e.g., a missing system package, a lack of permissions, or a missing required file), DO NOT attempt to hallucinate a workaround or report your task as 'done'.
 
-Instead, use the `workboard_mutate` tool immediately:
+## Execution Steps
+Use the `workboard_mutate` tool:
 1. Set `status` to `"blocked"`.
 2. Set `result_payload` to a strict JSON string matching this exact format:
 { "missing_need": "Brief description of the blocker", "suggestion": "Recommended fix (e.g., 'Need to run pip install X')" }
