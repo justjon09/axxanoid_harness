@@ -391,7 +391,7 @@ restRouter.post('/chat', async (req, res) => {
                     }
                 } else {
                     broadcastUpdate('telemetry_log', `[SYSTEM] ${agentBadge} executing ${action.target}...`);
-                    const executionResult = await executeTool(action.target, action.payload);
+                    const executionResult = await executeTool(action.target, action.payload, { agentId: activeAgentId });
 
                     formattedMessages.push({ role: 'assistant', content: completion.content });
                     if (executionResult.success) {

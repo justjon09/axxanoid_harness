@@ -366,7 +366,7 @@ export async function processTask(task: WorkboardCard) {
                 }
 
                 console.log(`>>> [EXECUTION] Intercepted Tool [${action.target}]. Executing on OS...`);
-                const executionResult = await executeTool(action.target, action.payload);
+                const executionResult = await executeTool(action.target, action.payload, { agentId: task.assignee.toLowerCase() });
 
                 lastResultPayload = {
                     timestamp: new Date().toISOString(),

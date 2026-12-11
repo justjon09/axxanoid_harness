@@ -17,6 +17,8 @@ import json
 from typing import Any, Dict, List
 
 from config import (
+    IMAP_ALIAS,
+    IMAP_FOLDER,
     IMAP_HOST,
     IMAP_PASS,
     IMAP_PORT,
@@ -41,8 +43,12 @@ def poll_imap_notifications(state: LocalStateStore) -> List[Dict[str, Any]]:
     try:
         mail = imaplib.IMAP4_SSL(IMAP_HOST, IMAP_PORT)
         mail.login(IMAP_USER, IMAP_PASS)
-        mail.select("INBOX")
-        typ, data = mail.search(None, f'(UNSEEN SUBJECT "{IMAP_SUBJECT_FILTER}")')
+        mail.select(IMAP_FOLDER)
+        criteria = f'(UNSEEN SUBJECT "{IMAP_SUBJECT_FILTER}"'
+        if IMAP_ALIAS:
+            criteria += f' TO "{IMAP_ALIAS}"'
+        criteria += ")"
+        typ, data = mail.search(None, criteria)
         if typ == "OK" and data and data[0]:
             for num in data[0].split():
                 uid = num.decode("utf-8", errors="ignore")

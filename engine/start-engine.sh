@@ -1,8 +1,6 @@
 #!/bin/bash
 # ==========================================
-# Llama.cpp Engine Startup Configuration
-# Models: Dolphin3.0-Mistral-24B (Head) + Qwen 2.5 Coder 14B (Hands) + Nomic (Embeddings)
-# Engine: Apple Silicon Metal / 8-bit Quantized Cache
+# Llama.cpp Engine Startup Configuration (24GB Apple Silicon Optimized)
 # ==========================================
 
 # Navigate to the script's directory so relative paths in models.ini resolve correctly
@@ -18,7 +16,10 @@ llama-server \
   > /dev/null 2>&1 &
 EMBED_PID=$!
 
-echo ">>> Starting Inference Engine (Qwen 2.5 Coder 14B / Dolphin 3.0 Mistral 24B / dolphincoder-starcoder2-15b) on port 8080..."
+# Trap exit BEFORE starting the foreground server so Ctrl+C cleans up port 8081
+trap "kill $EMBED_PID 2>/dev/null" EXIT
+
+echo ">>> Starting Inference Engine on port 8080..."
 llama-server \
   --models-preset ./models.ini \
   --port 8080 \
@@ -27,6 +28,3 @@ llama-server \
   --jinja \
   --cache-type-k q8_0 \
   --cache-type-v q8_0
-
-# Trap exit to kill the background embedding server when you Ctrl+C
-trap "kill $EMBED_PID" EXIT

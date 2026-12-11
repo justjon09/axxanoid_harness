@@ -2,6 +2,7 @@ import fs from 'fs';
 import path from 'path';
 import { fileURLToPath } from 'url';
 import { spawn } from 'child_process';
+import { getEngineConfig } from '../../app/system-config.ts';
 import { broadcastUpdate } from '../web/ws-server.ts';
 
 const __filename = fileURLToPath(import.meta.url);
@@ -20,7 +21,6 @@ export function syncCrons() {
     const config = JSON.parse(fs.readFileSync(CONTROL_FILE, 'utf-8'));
     const crons = config.crons || {};
 
-    // Clear intervals for crons that were removed or disabled
     for (const [existingId, timer] of activeIntervals.entries()) {
         if (!crons[existingId] || !crons[existingId].enabled) {
             clearInterval(timer);
@@ -29,7 +29,6 @@ export function syncCrons() {
     }
 
     for (const [cronId, data] of Object.entries<any>(crons)) {
-        // Clear existing interval to reset state
         if (activeIntervals.has(cronId)) {
             clearInterval(activeIntervals.get(cronId));
             activeIntervals.delete(cronId);
@@ -65,19 +64,18 @@ async function runCronScript(
 
     broadcastUpdate('telemetry_log', `[CRON] Executing pipeline '${cronId}' (mode=${mode})`);
 
-    const port = process.env.PORT || '8000';
+    const engine = getEngineConfig();
     const childEnv: NodeJS.ProcessEnv = {
         ...process.env,
         CRON_ID: cronId,
         CRON_MODE: mode,
         HARNESS_ROOT: REPO_ROOT,
         HARNESS_DB_PATH: DB_PATH,
-        HARNESS_API_URL: process.env.HARNESS_API_URL || `http://127.0.0.1:${port}`,
-        LLAMA_ENGINE_URL: process.env.LLAMA_ENGINE_URL || 'http://127.0.0.1:8080',
+        HARNESS_API_URL: engine.harness_api_url,
+        LLAMA_ENGINE_URL: engine.llama_engine_url,
         PYTHONUNBUFFERED: '1'
     };
 
-    // Spawn completely detached from the Node event loop
     const child = spawn(pythonExec, [absolutePath], {
         detached: true,
         cwd: path.dirname(absolutePath),

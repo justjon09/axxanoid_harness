@@ -1,0 +1,10 @@
+{
+  "imap_host": "imap.gmail.com",
+  "imap_port": 993,
+  "smtp_host": "smtp.gmail.com",
+  "smtp_port": 587,
+  "login_email": "bots@axxanoidstudios.com",
+  "app_password": "xxxx-xxxx-xxxx-xxxx",
+  "alias_email": "axxbot@axxanoidstudios.com",
+  "imap_folder": "INBOX"
+}

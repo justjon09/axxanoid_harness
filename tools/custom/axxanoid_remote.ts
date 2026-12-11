@@ -1,16 +1,18 @@
+import { getEngineConfig, loadAgentKeyFile } from '../../app/system-config.ts';
 import { HarnessToolDefinition } from '../../engine/translator.ts';
-
-export interface ToolResult {
-    success: boolean;
-    output: string;
-    error?: string;
-}
+import { ToolExecutionContext, ToolResult } from '../index.ts';
 
 const VALID_LEAD_STATUSES = ['new', 'reviewed', 'dispatched', 'closed'] as const;
 
+interface StudioRemoteKeyFile {
+    api_base?: string;
+    agent_id?: string;
+    api_key?: string;
+}
+
 export const schema: HarnessToolDefinition = {
     name: 'axxanoid_remote',
-    description: 'Interact with the Axxanoid Studios Laravel backend (/api/remote/*) using X-API-AID and X-API-KEY authentication. Supports task discovery, task CRUD, polling task-leads or all Contact.jsx leads, updating lead status (new|reviewed|dispatched|closed), posting notes, and sending click/open-tracked client emails.',
+    description: 'Interact with the Axxanoid Studios Laravel backend (/api/remote/*) using per-agent credentials from agents/<agent>/keys/studio_remote.json (X-API-AID + X-API-KEY). Use this for Axxanoid Studios CRM task leads, notes, status updates, and click/open-tracked client emails.',
     type: 'tool',
     parameters: {
         action: {
@@ -77,27 +79,35 @@ export const schema: HarnessToolDefinition = {
     handler_type: 'typescript'
 };
 
-function getConfig() {
-    const baseUrl = (process.env.AXXANOID_STUDIO_API_BASE || '').replace(/\/+$/, '');
-    const apiKey = process.env.AXXANOID_REMOTE_API_KEY || '';
-    const agentId = process.env.AXXANOID_REMOTE_AGENT_ID || 'axxbot';
-    return { baseUrl, apiKey, agentId };
+function resolveCredentials(callerAgentId?: string) {
+    const agentFolder = (callerAgentId || 'axxbot').toLowerCase();
+    const engine = getEngineConfig();
+    const keyFile = loadAgentKeyFile<StudioRemoteKeyFile>(agentFolder, 'studio_remote');
+
+    const baseUrl = String(keyFile?.api_base || engine.studio_api_base || '').replace(/\/+$/, '');
+    const agentId = String(keyFile?.agent_id || process.env.AXXANOID_REMOTE_AGENT_ID || agentFolder);
+    const apiKey = String(keyFile?.api_key || process.env.AXXANOID_REMOTE_API_KEY || '');
+
+    return { agentFolder, baseUrl, agentId, apiKey };
 }
 
-export async function execute(payload: Record<string, any>): Promise<ToolResult> {
-    const { baseUrl, apiKey, agentId } = getConfig();
+export async function execute(
+    payload: Record<string, any>,
+    context?: ToolExecutionContext
+): Promise<ToolResult> {
+    const { agentFolder, baseUrl, agentId, apiKey } = resolveCredentials(context?.agentId);
     if (!baseUrl) {
         return {
             success: false,
             output: '',
-            error: 'AXXANOID_STUDIO_API_BASE is not configured in .env (e.g., https://axxanoidstudios.com).'
+            error: `studio_api_base is not configured in configs/system_control.json (engine.studio_api_base) or agents/${agentFolder}/keys/studio_remote.json.`
         };
     }
     if (!apiKey) {
         return {
             success: false,
             output: '',
-            error: 'AXXANOID_REMOTE_API_KEY is not configured in .env.'
+            error: `Missing api_key. Create agents/${agentFolder}/keys/studio_remote.json with {"agent_id": "...", "api_key": "..."} (see configs/templates/keys/studio_remote.example.json).`
         };
     }
 
@@ -217,7 +227,7 @@ export async function execute(payload: Record<string, any>): Promise<ToolResult>
         const text = await res.text();
         if (!res.ok) {
             const hint = action === 'list_leads' && res.status === 404
-                ? ' (Mount GET /api/remote/leads on the Laravel backend alongside /api/remote/task-leads to inspect all Contact.jsx leads.)'
+                ? ' (Mount GET /api/remote/leads on Laravel alongside /api/remote/task-leads to inspect all Contact.jsx leads.)'
                 : '';
             return {
                 success: false,
@@ -226,7 +236,6 @@ export async function execute(payload: Record<string, any>): Promise<ToolResult>
             };
         }
 
-        // Keep output safely bounded for 16k local context windows
         const maxChars = action === 'get_task_use' ? 11000 : 9500;
         const output = text.length > maxChars
             ? `${text.slice(0, maxChars)}\n...[TRUNCATED AT ${maxChars} CHARS]`

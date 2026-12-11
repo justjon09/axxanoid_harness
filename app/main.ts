@@ -1,4 +1,3 @@
-import 'dotenv/config';
 import cors from 'cors';
 import express from 'express';
 import fs from 'fs';
@@ -8,6 +7,7 @@ import { runHeartbeat } from './daemon-control.ts';
 import { initChatSchema, initWorkboardSchema } from './database.ts';
 import { isChatTurnActive } from './engine-lock.ts';
 import { runOrchestratorPulse } from './orchestrator.ts';
+import { getEngineConfig } from './system-config.ts';
 import { restRouter } from '../api/router.ts';
 import { initWebSocketServer } from '../channels/web/ws-server.ts';
 import { initializeSkillEngine } from '../skills/index.ts';
@@ -26,12 +26,13 @@ if (!fs.existsSync(agentsDir)) fs.mkdirSync(agentsDir, { recursive: true });
 // Lock the OS process to the shared factory floor
 process.chdir(sharedDir);
 
+const engineConfig = getEngineConfig();
 const app = express();
-const PORT = process.env.PORT || 8000;
+const PORT = engineConfig.port;
 
 // Critical: Allow the local UI to communicate with this backend
 app.use(cors({
-    origin: '*', // Lock down to localhost if exposed beyond loopback
+    origin: '*',
     methods: ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS'],
     allowedHeaders: ['*'],
     credentials: true
@@ -73,31 +74,23 @@ const startBackgroundLoops = () => {
 // --- MASTER BOOT SEQUENCE ---
 async function bootHarness() {
     try {
-        // Initialize SQLite Schemas (Synchronous and Decoupled)
         initWorkboardSchema();
         initChatSchema();
 
-        // Dynamically Load Tool Modules (Asynchronous)
         await initializeToolEngine();
-
-        // Dynamically Load Skill Playbooks
         await initializeSkillEngine();
-
-        // Initialize Crons and Controller
         syncCrons();
 
-        // Initialize the master application
         const server = app.listen(PORT, () => {
-            console.log(`>>> Booting Axxanoid Harness (Option 3 Brand-Lane + Phase 6 Studio Agents)...`);
+            console.log(`>>> Booting Axxanoid Harness (Option 3 + Hybrid Email & Phase 6)...`);
             console.log(`>>> API Listening on http://127.0.0.1:${PORT}`);
-            // Initialize WebSockets
+            console.log(`>>> Local LLM Engine: ${engineConfig.llama_engine_url}`);
             initWebSocketServer(server);
             console.log(">>> [SYSTEM] Initializing startup heartbeat...");
             runHeartbeat();
             startBackgroundLoops();
         });
 
-        // Graceful Shutdown
         process.on('SIGINT', () => {
             console.log("\n>>> [SYSTEM] Shutting down daemon, Terminating heartbeat...");
             clearInterval(heartbeatInterval);
@@ -113,5 +106,4 @@ async function bootHarness() {
     }
 }
 
-// Ignite the engine
 bootHarness();

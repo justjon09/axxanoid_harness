@@ -1,5 +1,12 @@
 {
   "show_thinking": true,
+  "engine": {
+    "port": 4000,
+    "llama_engine_url": "http://127.0.0.1:8080",
+    "harness_api_url": "http://127.0.0.1:4000",
+    "studio_api_base": "https://axxanoidstudios.com",
+    "studio_poll_all_leads": true
+  },
   "tools": {
     "write_file": true,
     "read_file": true,
@@ -8,6 +15,7 @@
     "run_terminal": true,
     "web_fetch": true,
     "axxanoid_remote": true,
+    "bots_email": true,
     "workboard_read": true,
     "workboard_create": true,
     "workboard_mutate": true,
