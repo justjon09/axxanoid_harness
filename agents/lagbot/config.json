@@ -4,7 +4,7 @@
   "brand": "Lagging Logic (lagginglogic.com)",
   "tier": 2,
   "enabled": true,
-  "assigned_model": "dolphin3.0-24b",
+  "assigned_model": "qwen3.5-9b",
   "workspace_path": "/workspaces/agents/lagbot/",
   "allowed_tools": [
     "read_file",
