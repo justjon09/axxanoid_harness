@@ -1,10 +1,10 @@
-import 'dotenv/config';
 import cors from 'cors';
 import express from 'express';
 import fs from 'fs';
 import path from 'path';
 import { fileURLToPath } from 'url';
 import { runHeartbeat } from './daemon-control.ts';
+import { getEngineConfig } from './system-config.ts';
 import { initChatSchema, initWorkboardSchema } from './database.ts';
 import { isChatTurnActive } from './engine-lock.ts';
 import { runOrchestratorPulse } from './orchestrator.ts';
@@ -27,7 +27,7 @@ if (!fs.existsSync(agentsDir)) fs.mkdirSync(agentsDir, { recursive: true });
 process.chdir(sharedDir);
 
 const app = express();
-const PORT = process.env.PORT || 8000;
+const PORT = getEngineConfig().port;
 
 // Critical: Allow the local UI to communicate with this backend
 app.use(cors({

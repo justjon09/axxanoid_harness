@@ -2,6 +2,7 @@ import fs from 'fs';
 import path from 'path';
 import { fileURLToPath } from 'url';
 import {normalizeToolSchema, HarnessToolDefinition } from '../engine/translator.ts';
+import { getAgentKey, getAgentKeys } from '../app/system-config.ts';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -16,9 +17,15 @@ export interface ToolResult {
     error?: string;
 }
 
+export interface ToolExecutionContext {
+    agentId?: string;
+    getAgentKey: (keyName: string) => string | undefined;
+    getAgentKeys: () => Record<string, string>;
+}
+
 export interface RegisteredTool {
     schema: HarnessToolDefinition;
-    execute: Function;
+    execute: (payload: Record<string, any>, context?: ToolExecutionContext) => Promise<ToolResult>;
     sourceDir: string;
 }
 
@@ -124,7 +131,7 @@ export async function initializeToolEngine() {
     console.log(`>>> [TOOL ENGINE] Boot complete. Registered ${ToolRegistry.size} unique tool(s) in active registry.`);
 }
 
-export async function executeTool(target: string, payload: Record<string, any>): Promise<ToolResult> {
+export async function executeTool(target: string, payload: Record<string, any>, agentId?: string): Promise<ToolResult> {
     const tool = ToolRegistry.get(target);
 
     if (!tool) {
@@ -135,5 +142,11 @@ export async function executeTool(target: string, payload: Record<string, any>):
         };
     }
     
-    return await tool.execute(payload);
+    const safeId = agentId ? agentId.toLowerCase() : undefined;
+    const context: ToolExecutionContext = {
+        agentId: safeId,
+        getAgentKey: (keyName: string) => (safeId ? getAgentKey(safeId, keyName) : undefined),
+        getAgentKeys: () => (safeId ? getAgentKeys(safeId) : {})
+    };
+    return await tool.execute(payload, context);
 }

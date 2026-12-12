@@ -1,3 +1,4 @@
+import { getEngineConfig } from '../../app/system-config.ts';
 import fs from 'fs';
 import path from 'path';
 import { fileURLToPath } from 'url';
@@ -65,15 +66,15 @@ async function runCronScript(
 
     broadcastUpdate('telemetry_log', `[CRON] Executing pipeline '${cronId}' (mode=${mode})`);
 
-    const port = process.env.PORT || '8000';
+    const engineCfg = getEngineConfig();
     const childEnv: NodeJS.ProcessEnv = {
         ...process.env,
         CRON_ID: cronId,
         CRON_MODE: mode,
         HARNESS_ROOT: REPO_ROOT,
         HARNESS_DB_PATH: DB_PATH,
-        HARNESS_API_URL: process.env.HARNESS_API_URL || `http://127.0.0.1:${port}`,
-        LLAMA_ENGINE_URL: process.env.LLAMA_ENGINE_URL || 'http://127.0.0.1:8080',
+        HARNESS_API_URL: engineCfg.harness_api_url,
+        LLAMA_ENGINE_URL: engineCfg.llama_engine_url,
         PYTHONUNBUFFERED: '1'
     };
 

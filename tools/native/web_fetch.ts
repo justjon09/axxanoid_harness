@@ -32,7 +32,7 @@ function decodeEntities(text: string): string {
         .replace(/&lt;/gi, '<')
         .replace(/&gt;/gi, '>')
         .replace(/&quot;/gi, '"')
-        .replace(/&#39;/gi, "'");
+        .replace(/&#39;/g, "'");
 }
 
 function htmlToCleanMarkdown(html: string): string {
@@ -70,6 +70,35 @@ function htmlToCleanMarkdown(html: string): string {
         : body;
 }
 
+function buildFallbackUrls(urlStr: string): string[] {
+    const urls = [urlStr];
+    try {
+        const parsed = new URL(urlStr);
+        if (!parsed.hostname.startsWith('www.')) {
+            const withWww = new URL(urlStr);
+            withWww.hostname = `www.${parsed.hostname}`;
+            urls.push(withWww.toString());
+        }
+        if (parsed.protocol === 'https:') {
+            const httpUrl = new URL(urlStr);
+            httpUrl.protocol = 'http:';
+            urls.push(httpUrl.toString());
+        }
+    } catch {
+        // ignore URL parse issues
+    }
+    return urls;
+}
+
+function formatError(err: any): string {
+    const cause = err?.cause;
+    if (cause) {
+        const code = cause.code ? `${cause.code}: ` : '';
+        return `${err.message || 'fetch failed'} (${code}${cause.message || String(cause)})`;
+    }
+    return err?.message || String(err);
+}
+
 export async function execute(payload: Record<string, any>): Promise<ToolResult> {
     const url = payload?.url;
     if (!url || typeof url !== 'string' || !/^https?:\/\//i.test(url)) {
@@ -81,50 +110,57 @@ export async function execute(payload: Record<string, any>): Promise<ToolResult>
     }
 
     const maxChars = Math.min(Math.max(Number(payload.max_chars) || 9000, 1000), 14000);
-    const controller = new AbortController();
-    const timeout = setTimeout(() => controller.abort(), 15000);
+    const candidates = buildFallbackUrls(url);
+    const errors: string[] = [];
 
-    try {
-        const res = await fetch(url, {
-            method: 'GET',
-            redirect: 'follow',
-            signal: controller.signal,
-            headers: {
-                'User-Agent': 'AxxanoidHarness/1.0 (+https://axxanoidstudios.com)',
-                'Accept': 'text/html,application/xhtml+xml,application/json,text/plain;q=0.9,*/*;q=0.8'
+    for (const candidate of candidates) {
+        const controller = new AbortController();
+        const timeout = setTimeout(() => controller.abort(), 15000);
+
+        try {
+            const res = await fetch(candidate, {
+                method: 'GET',
+                redirect: 'follow',
+                signal: controller.signal,
+                headers: {
+                    'User-Agent': 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36',
+                    'Accept': 'text/html,application/xhtml+xml,application/xml,application/json,text/plain;q=0.9,*/*;q=0.8'
+                }
+            });
+
+            const contentType = res.headers.get('content-type') || '';
+            const rawText = await res.text();
+            clearTimeout(timeout);
+
+            if (!res.ok) {
+                return {
+                    success: false,
+                    output: '',
+                    error: `HTTP ${res.status} fetching ${candidate}: ${rawText.slice(0, 300)}`
+                };
             }
-        });
 
-        const contentType = res.headers.get('content-type') || '';
-        const rawText = await res.text();
+            let formatted = contentType.includes('text/html')
+                ? htmlToCleanMarkdown(rawText)
+                : rawText.trim();
 
-        if (!res.ok) {
+            if (formatted.length > maxChars) {
+                formatted = formatted.slice(0, maxChars) + `\n\n...[TRUNCATED AT ${maxChars} CHARS]`;
+            }
+
             return {
-                success: false,
-                output: '',
-                error: `HTTP ${res.status} fetching ${url}: ${rawText.slice(0, 300)}`
+                success: true,
+                output: `URL: ${res.url}\nSTATUS: ${res.status}\n\n${formatted}`
             };
+        } catch (err: any) {
+            clearTimeout(timeout);
+            errors.push(`${candidate} -> ${formatError(err)}`);
         }
-
-        let formatted = contentType.includes('text/html')
-            ? htmlToCleanMarkdown(rawText)
-            : rawText.trim();
-
-        if (formatted.length > maxChars) {
-            formatted = formatted.slice(0, maxChars) + `\n\n...[TRUNCATED AT ${maxChars} CHARS]`;
-        }
-
-        return {
-            success: true,
-            output: `URL: ${res.url}\nSTATUS: ${res.status}\n\n${formatted}`
-        };
-    } catch (err: any) {
-        return {
-            success: false,
-            output: '',
-            error: `web_fetch failed for ${url}: ${err.message || String(err)}`
-        };
-    } finally {
-        clearTimeout(timeout);
     }
+
+    return {
+        success: false,
+        output: '',
+        error: `web_fetch failed: ${errors.join(' | ')}`
+    };
 }

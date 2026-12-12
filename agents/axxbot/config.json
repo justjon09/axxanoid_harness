@@ -17,7 +17,9 @@
     "chat_search",
     "rag_search",
     "rag_ingest",
-    "get_agent_skills"
+    "get_agent_skills",
+    "bots_email",
+    "nav_sitemap_diff"
   ],
   "allowed_skills": [
     "spec_architect",

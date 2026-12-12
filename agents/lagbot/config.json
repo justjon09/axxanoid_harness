@@ -17,7 +17,8 @@
     "chat_search",
     "workboard_read",
     "workboard_create",
-    "workboard_mutate"
+    "workboard_mutate",
+    "bots_email"
   ],
   "allowed_skills": [
     "ll_seo_audit",

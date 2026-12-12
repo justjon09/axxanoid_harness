@@ -35,14 +35,16 @@ export interface LlamaCompletionResponse {
     };
 }
 
-const ENGINE_URL = process.env.LLAMA_ENGINE_URL || 'http://127.0.0.1:8080';
+import { getEngineConfig } from '../app/system-config.ts';
+
+const getEngineUrl = () => getEngineConfig().llama_engine_url;
 
 /**
  * Checks if the local llama-server instance is responsive.
  */
 export async function checkEngineHealth(): Promise<boolean> {
     try {
-        const response = await fetch(`${ENGINE_URL}/health`, { method: 'GET' });
+        const response = await fetch(`${getEngineUrl()}/health`, { method: 'GET' });
         return response.ok;
     } catch {
         return false;
@@ -67,7 +69,7 @@ export async function sendLlamaCompletion(
     };
 
     try {
-        const response = await fetch(`${ENGINE_URL}/v1/chat/completions`, {
+        const response = await fetch(`${getEngineUrl()}/v1/chat/completions`, {
             method: 'POST',
             headers: {
                 'Content-Type': 'application/json'
